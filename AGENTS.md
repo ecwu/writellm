@@ -1,63 +1,61 @@
 # WriteLLM Agent Guide
 
-Read this file first when working in this repository.
+## Task scope and completion
+
+Start with the latest relevant entries in [HANDOFF.MD](HANDOFF.MD).
+Use the current request and prior conversation to identify the outcome, constraints and evidence of success.
+For a question, answer it. For a requested change, carry it through the applicable verification.
+A design or review alone does not authorize implementation. Do not start unrequested phases.
+Claim completion only after the applicable acceptance criteria and verification pass.
+
+- Inspect the working tree and preserve changes outside the task. Make reversible choices within scope.
+- Evaluate suggestions against the code, tests and accepted decisions. Investigate uncertainty and correct mistakes.
+- If an approach fails, try another permitted approach that delivers the same result.
+  Finish independent work before reporting a blocker. Ask before substituting a different outcome.
+- During longer tasks, report meaningful findings or changes in direction about once a minute.
+  Skip routine updates while nothing changes. Lead the final reply with the result, evidence and remaining limits.
 
 ## Required Reading
 
-Before changing code, read:
+Before changing code, read [architecture](docs/architecture.md) and [the current plan](docs/current-plan.md).
+Use the [decision index](docs/adrs/README.md) to find the affected architecture decision records (ADRs).
+Read those decisions and the relevant linked audit or Phase evidence.
+Use the [tracker](docs/implementation-todo.md) to locate a Phase file.
 
-1. `docs/architecture.md` for technology choices, process responsibilities, and required rules.
-2. `docs/current-plan.md` for the current checkpoint, acceptance gate, and deferred work.
-3. The architecture decision record (ADR) under `docs/adrs/` for the affected feature.
-4. Any boundary-specific audit or Phase evidence linked by the current plan or relevant ADR.
-
-Use `docs/current-plan.md` for current delivery state. Use `docs/implementation-todo.md`
-to find the relevant Phase file. Completed Phase files and older audits record past work.
-Read only the evidence relevant to the task. If rules conflict, follow the accepted ADR that replaces the older decision.
-Past authorization records describe their original task. They do not authorize new work or cancel later user authorization.
+An accepted amendment replaces only the clauses it names. Apply the remaining rules together.
+A proposed ADR, experiment or product requirements document (PRD) does not change the baseline.
+Past approvals cover their original scope. Honor later user authorization without requesting it again.
+For material changes, follow [Decision Changes](#decision-changes).
 
 ## Document Write Rules
 
-Keep current status separate from decisions and past evidence:
+Update only records affected by the task. Keep them consistent in the same change.
 
-- `docs/current-plan.md` is authoritative for current delivery state and platform results.
-  Architecture and ADRs record decisions. Completed Phase files and audits record past evidence.
-  Do not use these files as current status reports.
-  Tracker checkboxes must agree with the current plan.
-- Detailed checkpoint evidence (per-checkpoint checklists, `Local evidence`, authorization, and
-  decision prose) lives only in the matching Phase file under `docs/implementation-todo/`. The
-  tracker `docs/implementation-todo.md` keeps only a short `[x]`/`[~]`/`[!]` checklist and links.
-  Do not copy detailed evidence into the tracker.
-- `docs/history/implementation-log.md` records work across phases. Append new entries. Do not rewrite existing entries.
-  If maintenance has no numbered Phase file, append its evidence to this log.
-- Keep evidence concise ([ADR 092](docs/adrs/092-documentation-evidence-archive.md)). A log entry or
-  Phase evidence section records what changed, the commits, the gates with counts, duration,
-  retries, and platform limits, and open risks. Put command transcripts, report paths,
-  per-scenario lists, artifact digests, and bisect tables in commit messages, issues, or
-  `.cache/verification/`. Older evidence is summarized in place with links to its full text at a
-  pinned commit; do not restore it into the working tree.
-- Update only records affected by the task: the current plan for delivery-state changes, the
-  tracker for checkpoint-state changes, and the Phase file or history log for completed
-  implementation. Keep affected records consistent in the same change. Documentation-only
-  corrections do not require progress entries or unrelated tracker/history edits.
+| Question | Where to write |
+| --- | --- |
+| What does the user need? | Put observable behavior, exclusions and acceptance scenarios in the PRD. |
+| Which decision governs the design? | Record scope, alternatives, exceptions, migration and verification in the ADR. Update the decision index. |
+| What shipped or remains blocked? | `docs/current-plan.md` owns delivery state and platform results. Keep only matching status markers, short labels and links in the tracker. |
+| What proves a checkpoint? | Keep its checklist, local evidence and authorization in the matching file under `docs/implementation-todo/`. |
+| What changed across phases? | Append to `docs/history/implementation-log.md`. Include maintenance evidence there when no numbered Phase exists. Preserve existing entries. |
+
+For documentation-only corrections, omit unrelated tracking and history updates.
+Keep verification summaries concise under [ADR 092](docs/adrs/092-documentation-evidence-archive.md).
+Record changes, commits, gate counts, duration, retries, platform limits and open risks.
+Keep transcripts, report paths, scenario lists, digests and bisect tables in commit messages, issues or `.cache/verification/`.
+Preserve pinned archive links. Do not restore archived evidence to the working tree.
+Record new recurring pitfalls and working entry points in `HANDOFF.MD` without private data.
 
 ## Orchestration And Delegation
 
-The primary agent owns scope, integration, final verification, and user communication.
-Follow the current session's delegation rules.
-If those rules permit delegation, assign independent tasks only when this saves time or improves quality.
-Name the files each worker can edit. Do not assign concurrent writes to the same file.
-Workers must stay within the assignment. Workers must not commit or push.
-Report the result, evidence, verification, and unresolved risks.
+The primary agent owns scope, integration, verification and user communication.
+Follow session rules for delegation. Use [reviewer](.codex/agents/reviewer.toml) for independent, read-only reviews.
+Give each worker a distinct file scope. Workers must not commit or push.
 
 ## Working Rules
 
-- Follow the scope authorized by the current request and prior conversation.
-  This includes requested maintenance and checkpoint changes.
-  Do not ask again for authorization already given. Do not start unrequested phases.
-  Make routine, reversible implementation choices within scope. Follow Decision Changes for material departures.
-- Update affected delivery records under Document Write Rules. A task is complete only after
-  its applicable acceptance criteria and verification steps pass.
+### Process and data boundaries
+
 - Keep changes small and reviewable. Do not install dependencies for future phases.
 - Treat the renderer as untrusted.
   It must not receive Node.js, raw IPC, database, filesystem, or plaintext credential access.
@@ -74,6 +72,11 @@ Report the result, evidence, verification, and unresolved risks.
 - Do not let product code depend directly on provider SDKs, sqlite-vec table layouts, or arbitrary filesystem paths.
   Use the adapters and interfaces defined in the architecture.
 - Forward-only migrations require review, backup, integrity checks, and recovery coverage.
+- Never add Redis, a standalone vector service, Prisma, `node-sqlite3`, a broad RPC framework, or plaintext secret storage unless the architecture decision is explicitly revised.
+- Make sure that native modules work in packaged artifacts. Development tests alone are insufficient.
+
+### Errors and diagnostics
+
 - Log feature lifecycle events through the shared observability module.
   Use fixed `subsystem`, `component`, and machine-readable `event` fields.
   Do not add feature-level `console.log` calls or separate log files.
@@ -94,35 +97,25 @@ Report the result, evidence, verification, and unresolved risks.
 - Remove sensitive data from Renderer errors and user-facing messages when necessary.
   The Main/worker logger must first receive the original error under the logging restrictions above.
   SQLite audit records remain authoritative. Never use logs as recovery state.
-- Never add Redis, a standalone vector service, Prisma, `node-sqlite3`, a broad RPC framework, or plaintext secret storage unless the architecture decision is explicitly revised.
-- Make sure that native modules work in packaged artifacts. Development tests alone are insufficient.
-
 ## Formatting And Style Checks
 
-Use Biome for formatting and style checks. Run these commands from the repository root with pnpm:
-
-- `pnpm check`: verify formatting and lint rules without changing files. Use the Verification Gates below to select the applicable checks.
-- `pnpm check:write`: apply formatting and safe lint fixes.
-- `pnpm check:write --unsafe`: apply formatting plus safe and unsafe lint fixes. Review the resulting diff carefully.
-- `pnpm format`: format supported files.
-- `pnpm format:check`: verify formatting only.
-- `pnpm lint`: run lint rules only.
-- `pnpm lint --write`: apply safe lint fixes only.
-
-Prefer `pnpm check:write` for routine cleanup.
-If you use `pnpm check:write --unsafe`, review every proposed behavior change.
-`biome.json` defines Biome configuration and excluded files.
+Use Biome from the repository root. `pnpm check` reads files. `pnpm check:write` applies safe fixes.
+Review the diff, especially after `pnpm check:write --unsafe`.
+Use `pnpm format`, `pnpm format:check`, `pnpm lint` or `pnpm lint --write` for narrower work.
+See `biome.json` for exclusions.
 
 ## Verification Gates
 
 Choose tests for the affected feature or process boundary. Do not run every gate in sequence.
-Before verification, state the selected scope and reason.
+Before verification, state the selected scope and reason. Use the smallest gate that covers the changed behavior.
 After verification, report counts, duration, retries, and platform limits.
 Reuse results that still cover the final source. Rerun only affected checks.
+When tuning a prompt, isolate one behavior at a time. Compare the same representative tasks before and after the edit.
+Keep the model and reasoning settings fixed for live comparisons. Distinguish static reviews from measured model behavior.
 
 | Change | Default verification |
 | --- | --- |
-| Documentation only | Diff, formatting, and guidance/link consistency; no application build or tests |
+| Documentation and repository instructions only | Review the diff, formatting, links and conflicting instructions. Parse edited role files. No application build or tests. |
 | UI text, styling, small Renderer change | `check:fast`; a corresponding E2E only when interaction changes |
 | Local business logic | `check:fast` plus `pnpm test <files> [-t <name>]` |
 | IPC, persistence, project lifecycle | Relevant integration tests plus affected real Electron scenarios |
@@ -192,12 +185,6 @@ actually required.
 
 ## Testing And Native Runtime
 
-When complete Electron test coverage is warranted, run from the repository root with:
-
-```sh
-pnpm test
-```
-
 The repository disables pnpm 11's automatic `verify-deps-before-run` install.
 A forced Electron rebuild changes a native package binary.
 With automatic installation enabled, later scripts try to reinstall `node_modules`.
@@ -246,7 +233,7 @@ node -p "JSON.stringify({ modules: process.versions.modules, napi: process.versi
 ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron -p "JSON.stringify({ modules: process.versions.modules, napi: process.versions.napi })"
 ```
 
-Electron 44 and the system Node runtime can have different module ABIs.
+The bundled Electron runtime and system Node can have different module ABIs.
 better-sqlite3 13 uses Node-API 10, so that difference alone does not require a rebuild.
 The package selects a bundled binary under `prebuilds/` before a Debug or Release source build.
 Use the canonical preparation command to test real database operations, sqlite-vec loading,
@@ -293,9 +280,8 @@ breakpoints, or narrow-window-specific verification. The configured desktop Agen
 remain usable: its controls must not overlap, and its resize handle must continue to work.
 
 - Use the official shadcn/ui `new-york` preset and its generated components.
-  Do not create a separate visual system. Do not hand-write replacements for available shadcn/ui components.
-- Use official components for buttons, cards, menus, dropdown menus, commands, dialogs, forms, inputs, badges, sidebars, and similar primitives.
-  Compose them with standard Tailwind layout utilities.
+  Keep the existing visual system. Use generated primitives instead of hand-written substitutes.
+- Compose controls with standard Tailwind utilities. Omit redundant descriptions. Preserve accessible names.
   Add product-specific CSS only when the preset and utilities cannot express an interaction or platform requirement.
 - Use `Card` for general layout or spacing only when the task explicitly requests it.
   Prefer flex containers for desktop content layout.
@@ -306,17 +292,15 @@ remain usable: its controls must not overlap, and its resize handle must continu
 - Follow ADR 083 for the active-project shell.
   Keep the shadcn activity rail, controls, one Dockview content tab group, and independently dockable tool groups.
   Keep contextual sidebars inside their content or tool surface. Do not restore the fixed sidebar-09 composition.
-- Use the existing shell and official components for future screens.
-  Do not add custom gradients, decorative hero layouts, arbitrary radii, custom shadows, or one-off control styling.
+- Do not add custom gradients, decorative hero layouts, arbitrary radii, custom shadows, or one-off control styling.
 - Preserve keyboard-accessible behavior from the official components. Any unavailable future action must be visibly disabled or labeled as unavailable rather than simulated.
 
 ## Decision Changes
 
 `docs/architecture.md` is the accepted baseline. For a material departure:
 
-1. Check the current request and prior conversation for authorization. An already
-   approved decision change does not require repeat approval.
-2. Document the reason, alternatives, migration impact, and affected roadmap items.
+1. Determine which part of the change the user already authorized.
+2. Document the reason, alternatives, migration impact and affected roadmap items. Name each changed clause and each preserved guarantee.
 3. If the departure is not authorized, defer only that choice, complete independent
    authorized work, and ask for approval with the concrete proposal and evidence.
 4. Once authorized, update the affected architecture and planning records before
