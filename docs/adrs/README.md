@@ -17,6 +17,12 @@ file or history log for evidence.
 Earlier ADRs remain available for historical context. Their current-rule notes and the map below
 identify clauses that a later ADR replaced.
 
+## Editor V2 proposals
+
+The [PRD](../prds/editor-v2.md) describes the user experience and acceptance criteria.
+Review [097](097-editor-v2-manuscript.md) for manuscript authority, [098](098-editor-v2-rendering.md) for compiler access and [099](099-editor-v2-workflow.md) for review and manual edits.
+Each proposal lists its exceptions. No proposal supersedes a current decision before acceptance.
+
 ## Supersession map
 
 - [ADR 084](084-macos-native-menu.md) replaces only the macOS Menubar clause in [ADR 083](083-tabbed-docking-workbench.md).
@@ -35,6 +41,7 @@ record for the original context and accepted alternatives.
 ## All decisions
 
 Status values:
+- **Proposed**: under review, with no change to the accepted baseline.
 - **Current**: the whole decision applies.
 - **Partly replaced**: read the named later ADR first. The rest still applies.
 - **Replaced**: kept only for history.
@@ -137,6 +144,9 @@ No ADR 045 exists.
 | [093](093-configurable-image-source-instances-and-models.md) | Multiple image source instances, OpenAI-compatible endpoints, manual image models, and a per-conversation override. | Current |
 | [094](094-speech-input.md) | Draft-only speech input, source selection, bounded binary IPC, and a dedicated background-worker instance. | Amended by 095 |
 | [095](095-purpose-model-defaults.md) | Explicit model defaults by purpose, migration of prior selections, and request recovery. | Current |
+| [097](097-editor-v2-manuscript.md) | Editor V2 source authority, format compatibility and copy conversion. | Proposed |
+| [098](098-editor-v2-rendering.md) | Editor V2 isolated TeX compilation, preview and publication. | Proposed |
+| [099](099-editor-v2-workflow.md) | Editor V2 Agent review, PDF navigation and occasional source edits. | Proposed |
 
 ## Dependency boundaries
 

@@ -9,6 +9,7 @@ Use this page to choose the source that owns your question.
 - Read [architecture.md](architecture.md) for current product, process, security, database, and
   package rules.
 - Read [adrs/README.md](adrs/README.md) for the decision index and supersession map.
+- Read the [Editor V2 PRD](prds/editor-v2.md) for the proposed LaTeX workspace and its [decision drafts](adrs/README.md#editor-v2-proposals).
 - Read [implementation-todo/](implementation-todo/) for checkpoint plans, decisions, and acceptance
   criteria.
 - Read [history/implementation-log.md](history/implementation-log.md) for the append-only

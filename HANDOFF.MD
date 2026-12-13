@@ -724,3 +724,18 @@ Pass the current Kysely transaction to nested catalog reads. Opening a second re
 The owner closes issue 20 after delivery and real-device use. Remaining real-sample and undocumented-protocol tests no longer block closure.
 Do not reopen the issue or create follow-up issues solely for these former gates. Record actual defects separately when observed.
 Keep untested behavior distinct from passing evidence.
+
+## 2026-12-12 Editor V2 rendering research
+
+- Tectonic 0.17.0 failed with an empty offline cache and no explicit bundle. A local ZIP with SHA256SUM worked offline.
+- The publication fixture requires a fallback for unsupported listings languages. PDF.js 6.5.438 needed local packed CMaps for Chinese text extraction.
+- Keep raw SyncTeX private because it contains absolute paths. Network denial alone does not isolate files.
+- See [the standalone study](docs/audits/2026-12-12-editor-v2-latex.md). ADR 030 still applies to product code.
+
+## 2026-12-12 Editor V2 desktop research
+
+- Unset ELECTRON_RUN_AS_NODE only for the standalone GUI experiment. Use the Electron 45 console event object to capture results.
+- Read final TeX diagnostics. Undefined references returned success and only appeared in the retained log.
+- Use fresh output directories. A size limit left a partial SyncTeX file. Resolve multiple page candidates against the text layer.
+- The strict read policy stopped the macOS loader. The working test profile does not meet production isolation requirements.
+- See [desktop evidence](docs/audits/2026-12-12-editor-v2-desktop.md).
