@@ -24,6 +24,7 @@ import type { ProjectDatabaseSchema } from '../project/database-types'
 import { projectMigrations } from '../project/migrations'
 import {
   PROJECT_DATABASE_APPLICATION_ID,
+  PROJECT_SCHEMA_VERSION,
   initializeProjectDatabase,
   openProjectDatabase
 } from '../project/project-database'
@@ -203,7 +204,9 @@ describe('MineruWorkflowService', () => {
       database,
       jobs: new JobStore({ database, projectId: fixture.projectId, log })
     }
-    expect(database.read((db) => db.pragma('user_version', { simple: true }))).toBe(50)
+    expect(database.read((db) => db.pragma('user_version', { simple: true }))).toBe(
+      PROJECT_SCHEMA_VERSION
+    )
     expect(database.read((db) => db.pragma('integrity_check', { simple: true }))).toBe('ok')
     expect(database.read((db) => db.pragma('foreign_key_check'))).toEqual([])
     expect(await readdir(join(fixture.projectRoot, '.writellm', 'backups'))).toEqual(

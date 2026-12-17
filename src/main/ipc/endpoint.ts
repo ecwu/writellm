@@ -120,12 +120,14 @@ export function createEndpointRegistrar<Context>(
     wrap?: <T>(event: IpcMainInvokeEvent, input: unknown, run: () => Promise<T>) => Promise<T>
   }
 ) {
-  return <Endpoint extends IpcEndpointDefinition>(
+  // A contract table can span several registrars. Each one owns only the handlers it installed.
+  const releases = new Set<() => void>()
+  const register = <Endpoint extends IpcEndpointDefinition>(
     endpoint: Endpoint,
     handle: IpcEndpointHandler<Endpoint, Context>,
     extra: Pick<RegisterEndpointOptions<Endpoint, Context>, 'around'> = {}
-  ): (() => void) =>
-    registerIpcEndpoint(ipc, endpoint, {
+  ): (() => void) => {
+    const remove = registerIpcEndpoint(ipc, endpoint, {
       developmentUrl: defaults.developmentUrl,
       manager: defaults.manager,
       ...extra,
@@ -140,4 +142,15 @@ export function createEndpointRegistrar<Context>(
                 IpcEndpointHandlerResult<Endpoint>
               >
     })
+    const release = (): void => {
+      if (releases.delete(release)) remove()
+    }
+    releases.add(release)
+    return release
+  }
+  return Object.assign(register, {
+    dispose(): void {
+      for (const release of releases) release()
+    }
+  })
 }

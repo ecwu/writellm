@@ -1,58 +1,25 @@
-import {
-  mkdtemp,
-  mkdir,
-  readFile,
-  readdir,
-  rm,
-  symlink,
-  truncate,
-  unlink,
-  writeFile
-} from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, readdir, symlink, truncate, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import pino, { type Logger } from 'pino'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { initializeProjectDatabase } from '../project/project-database'
-import type { ProjectManifest } from '../project/project-manifest'
+import type { Logger } from 'pino'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { createTestProject } from '../project/project-database.test-support'
 import { KnowledgeImportService } from './knowledge-import-service'
-
-const roots: string[] = []
-const log = pino({ level: 'silent' })
 
 async function fixture(
   faults: ConstructorParameters<typeof KnowledgeImportService>[0]['faults'] = {},
-  serviceLog: Pick<Logger, 'info' | 'error'> = log
+  serviceLog?: Pick<Logger, 'info' | 'error'>
 ) {
-  const root = await mkdtemp(join(tmpdir(), 'writellm-knowledge-'))
-  roots.push(root)
-  const projectRoot = join(root, 'project.writellm')
-  await mkdir(projectRoot)
-  const manifest: ProjectManifest = {
-    format: 'writellm-project',
-    formatVersion: 1,
-    projectId: crypto.randomUUID(),
-    createdAt: '2026-07-16T00:00:00.000Z'
-  }
-  const database = await initializeProjectDatabase({
-    projectRoot,
-    manifest,
-    applicationVersion: 'test',
-    log
-  })
+  const { root, projectRoot, database, manifest, log } = await createTestProject('knowledge')
   const service = new KnowledgeImportService({
     projectRoot,
     projectId: manifest.projectId,
     database,
-    log: serviceLog,
+    log: serviceLog ?? log,
     faults
   })
+  onTestFinished(() => service.cancelAll())
   return { root, projectRoot, database, service }
 }
-
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
-})
 
 describe('KnowledgeImportService', () => {
   it('keeps a committed original stored when its follow-up work fails', async () => {
@@ -93,11 +60,10 @@ describe('KnowledgeImportService', () => {
       expect.objectContaining({ event: 'knowledge.import.failed' }),
       expect.any(String)
     )
-    database.close()
   })
 
   it('accepts and completes batches larger than 50 files', async () => {
-    const { root, database, service } = await fixture()
+    const { root, service } = await fixture()
     const paths = await Promise.all(
       Array.from({ length: 51 }, async (_, index) => {
         const path = join(root, `source-${index}.pdf`)
@@ -108,11 +74,10 @@ describe('KnowledgeImportService', () => {
     const result = await service.importPaths(paths)
     expect(result).toHaveLength(51)
     expect(result.every((item) => item.state === 'stored')).toBe(true)
-    database.close()
   })
 
   it('rejects an over-capacity batch before creating import records', async () => {
-    const { root, database, service } = await fixture()
+    const { root, service } = await fixture()
     const paths: string[] = []
     for (let index = 0; index < 5; index += 1) {
       const path = join(root, `sparse-${index}.pdf`)
@@ -124,14 +89,13 @@ describe('KnowledgeImportService', () => {
       code: 'batch_too_large'
     })
     expect(service.list()).toHaveLength(0)
-    database.close()
   })
 
   it('runs at most four imports and cancels queued records when the project closes', async () => {
     let active = 0
     let maximumActive = 0
     const releases: Array<() => void> = []
-    const { root, database, service } = await fixture({
+    const { root, service } = await fixture({
       beforeTempOpen: async () => {
         active += 1
         maximumActive = Math.max(maximumActive, active)
@@ -154,7 +118,6 @@ describe('KnowledgeImportService', () => {
     await closing
     expect(maximumActive).toBe(4)
     expect(service.list().every((item) => item.state === 'cancelled')).toBe(true)
-    database.close()
   })
 
   it('publishes a Unicode original by content hash and deduplicates repeated bytes', async () => {
@@ -197,11 +160,69 @@ describe('KnowledgeImportService', () => {
         native.prepare('SELECT COUNT(*) FROM file_records').pluck().get()
       )
     ).toBe(1)
-    database.close()
+  })
+
+  it('returns the original item when a Reference imports duplicate bytes under a new name', async () => {
+    const { root, service } = await fixture()
+    const original = join(root, 'original.pdf')
+    const copy = join(root, 'renamed.pdf')
+    const other = join(root, 'newer.pdf')
+    await writeFile(original, '%PDF-1.7\nshared')
+    await writeFile(copy, '%PDF-1.7\nshared')
+    await writeFile(other, '%PDF-1.7\nother')
+    const stored = await service.importPathWithIdentity(original)
+    await service.importPathWithIdentity(other)
+
+    await expect(service.importPathWithIdentity(copy)).resolves.toEqual(stored)
+    expect(service.list()).toHaveLength(2)
+  })
+
+  it('does not enumerate the library to resolve individual imports', async () => {
+    const { root, service } = await fixture()
+    const list = vi.spyOn(service, 'list')
+    const paths = [join(root, 'first.pdf'), join(root, 'second.pdf')]
+    await Promise.all(paths.map((path, index) => writeFile(path, `%PDF-1.7\nfile ${index}`)))
+    const items = await Promise.all(paths.map((path) => service.importPathWithIdentity(path)))
+    expect(items.map((item) => item.originalName)).toEqual(['first.pdf', 'second.pdf'])
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it('does not wait for another batch to finish', async () => {
+    const held = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    let holdFirst = true
+    const { root, service } = await fixture({
+      beforeTempOpen: async () => {
+        if (!holdFirst) return
+        holdFirst = false
+        started.resolve()
+        await held.promise
+      }
+    })
+    const first = join(root, 'first.pdf')
+    const second = join(root, 'second.pdf')
+    await writeFile(first, '%PDF-1.7\nfirst')
+    await writeFile(second, '%PDF-1.7\nsecond')
+    onTestFinished(() => held.resolve())
+    const pending = service.importPaths([first])
+    try {
+      await started.promise
+      const finished = vi.fn()
+      const current = service.importPaths([second]).then(finished)
+      await vi.waitFor(() => expect(finished).toHaveBeenCalledOnce(), { timeout: 2_000 })
+      await current
+      expect(finished.mock.calls[0]?.[0]).toMatchObject([
+        { originalName: 'second.pdf', state: 'stored' },
+        { originalName: 'first.pdf', state: 'importing' }
+      ])
+    } finally {
+      held.resolve()
+      await pending
+    }
   })
 
   it('rejects MIME mismatches, legacy formats, and symbolic-link sources with explicit states', async () => {
-    const { root, database, service } = await fixture()
+    const { root, service } = await fixture()
     const mismatch = join(root, 'pretend.pdf')
     const legacy = join(root, 'legacy.doc')
     const linked = join(root, 'linked.pdf')
@@ -215,11 +236,10 @@ describe('KnowledgeImportService', () => {
       'legacy_format_unsupported',
       'mime_mismatch'
     ])
-    database.close()
   })
 
   it('cancels an in-flight copy and deletes its partial record without publishing bytes', async () => {
-    const { root, projectRoot, database, service } = await fixture()
+    const { root, projectRoot, service } = await fixture()
     const source = join(root, 'large.pdf')
     await writeFile(
       source,
@@ -236,12 +256,11 @@ describe('KnowledgeImportService', () => {
     await service.delete(item?.knowledgeItemId as string)
     expect(service.list()).toEqual([])
     await expect(readdir(join(projectRoot, '.writellm', 'temp', 'imports'))).resolves.toEqual([])
-    database.close()
   })
 
   it('records insufficient disk space without publishing a partial original', async () => {
     const diskError = Object.assign(new Error('disk full'), { code: 'ENOSPC' })
-    const { root, projectRoot, database, service } = await fixture({
+    const { root, projectRoot, service } = await fixture({
       beforeTempOpen: () => {
         throw diskError
       }
@@ -255,14 +274,13 @@ describe('KnowledgeImportService', () => {
     await expect(
       readdir(join(projectRoot, 'knowledge'), { recursive: true }).catch(() => [])
     ).resolves.not.toEqual(expect.arrayContaining([expect.stringMatching(/\.pdf$/)]))
-    database.close()
   })
 
   it('logs and surfaces a per-file row-creation failure while the batch continues', async () => {
     const startError = new Error('row create exploded')
     const logger = { info: vi.fn(), error: vi.fn() }
     let failOnce = true
-    const { root, database, service } = await fixture(
+    const { root, service } = await fixture(
       {
         beforeImportRowCreate: () => {
           if (failOnce) {
@@ -296,7 +314,6 @@ describe('KnowledgeImportService', () => {
     expect(result.find((item) => item.originalName === 'good.pdf')).toMatchObject({
       state: 'stored'
     })
-    database.close()
   })
 
   it('rejects symbolic-link publication and deletion targets without changing external files', async () => {
@@ -314,7 +331,6 @@ describe('KnowledgeImportService', () => {
       errorCode: 'copy_failed'
     })
     expect(await readFile(join(outsidePublication, 'sentinel.txt'), 'utf8')).toBe('safe')
-    publication.database.close()
 
     const deletion = await fixture()
     const deletionSource = join(deletion.root, 'deletion.pdf')
@@ -335,6 +351,5 @@ describe('KnowledgeImportService', () => {
     expect(deletion.service.list()).toEqual([
       expect.objectContaining({ knowledgeItemId: stored.knowledgeItemId, state: 'stored' })
     ])
-    deletion.database.close()
   })
 })

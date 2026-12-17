@@ -32,7 +32,9 @@ function harness(snapshot = closedSnapshot as typeof closedSnapshot | typeof ope
     handle: vi.fn((channel, handler) => {
       handlers.set(channel, handler as (...args: never[]) => unknown)
     }),
-    removeHandler: vi.fn()
+    removeHandler: (channel) => {
+      handlers.delete(channel)
+    }
   }
   const manager = {
     snapshot: vi.fn(() => snapshot),
@@ -115,7 +117,7 @@ function harness(snapshot = closedSnapshot as typeof closedSnapshot | typeof ope
     maximize: vi.fn(),
     unmaximize: vi.fn()
   }
-  registerProjectIpc({
+  const unregister = registerProjectIpc({
     manager: manager as never,
     recentProjects,
     publicationPresets: {
@@ -139,6 +141,7 @@ function harness(snapshot = closedSnapshot as typeof closedSnapshot | typeof ope
   return {
     invoke,
     handlers,
+    unregister,
     manager,
     projectDialog,
     projectTemplates,
@@ -149,6 +152,13 @@ function harness(snapshot = closedSnapshot as typeof closedSnapshot | typeof ope
 }
 
 describe('project IPC', () => {
+  it('releases template and clone handlers along with all other project handlers', () => {
+    const { handlers, unregister } = harness()
+    expect(handlers.size).toBeGreaterThan(0)
+    unregister()
+    expect([...handlers.keys()]).toEqual([])
+  })
+
   it('removes only the recent pointer and returns the remaining list', async () => {
     const { invoke, recentProjects, manager } = harness()
     await expect(invoke(IPC_CHANNELS.projectRemoveRecent, { projectId })).resolves.toEqual([])

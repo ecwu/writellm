@@ -3,10 +3,10 @@ import { createReadStream } from 'node:fs'
 import { lstat, open } from 'node:fs/promises'
 import { basename, dirname, extname } from 'node:path'
 import type { Logger } from 'pino'
+import { cachedStatement } from '../db/statement-cache'
 import { syncDirectory } from '../storage/durable-sync'
 import {
   knowledgeItemSchema,
-  knowledgeListResultSchema,
   SUPPORTED_KNOWLEDGE_EXTENSIONS,
   type KnowledgeItem
 } from '../../shared/contracts/knowledge'
@@ -19,6 +19,40 @@ const MAX_FILE_BYTES = 250 * 1024 * 1024
 const MAX_BATCH_BYTES = 1024 * 1024 * 1024
 const MAX_CONCURRENT_IMPORTS = 4
 
+interface ImportOperation {
+  readonly controller: AbortController
+  readonly result: Promise<KnowledgeItem>
+}
+
+const KNOWLEDGE_ITEM_SELECT = `SELECT knowledge_items.*, file_records.sha256, file_records.byte_size,
+        file_records.mime_type, file_records.extension, imports.bytes_copied,
+        (
+          SELECT parse_tasks.state FROM parse_tasks
+           WHERE parse_tasks.knowledge_item_id = knowledge_items.knowledge_item_id
+           ORDER BY parse_tasks.created_at DESC, parse_tasks.parse_task_id DESC
+           LIMIT 1
+        ) AS parse_state,
+        (
+          SELECT normalization_runs.state FROM normalization_runs
+           WHERE normalization_runs.knowledge_item_id =
+                 knowledge_items.knowledge_item_id
+           ORDER BY normalization_runs.created_at DESC,
+                    normalization_runs.normalization_run_id DESC
+           LIMIT 1
+        ) AS normalization_state,
+        active_parse_revisions.parse_revision_id AS active_parse_revision_id,
+        active_parse_revisions.normalization_run_id AS active_normalization_run_id,
+        active_normalization.block_count,
+        active_normalization.asset_count,
+        active_parse_revisions.activated_at
+   FROM knowledge_items
+   LEFT JOIN file_records USING (file_record_id)
+   LEFT JOIN imports USING (knowledge_item_id)
+   LEFT JOIN active_parse_revisions USING (knowledge_item_id)
+   LEFT JOIN normalization_runs AS active_normalization
+     ON active_normalization.normalization_run_id =
+        active_parse_revisions.normalization_run_id`
+
 export class KnowledgeImportError extends Error {
   constructor(
     readonly code: string,
@@ -30,19 +64,29 @@ export class KnowledgeImportError extends Error {
   }
 }
 
+interface KnowledgeImportOptions {
+  projectRoot: string
+  filesystem?: ProjectFilesystem
+  projectId: string
+  database: ProjectDatabase
+  log: Pick<Logger, 'info' | 'error'>
+  faults?: { beforeTempOpen?(): void | Promise<void>; beforeImportRowCreate?(): void }
+  onStored?: (
+    knowledgeItem: KnowledgeItem,
+    context: { ensureIncompleteReference: boolean }
+  ) => void | Promise<void>
+  onDeleted?: (knowledgeItemId: string) => void | Promise<void>
+}
+
 export class KnowledgeImportService {
   readonly #filesystem: ProjectFilesystem
   readonly #projectId: string
   readonly #database: ProjectDatabase
   readonly #log: Pick<Logger, 'info' | 'error'>
-  readonly #faults: { beforeTempOpen?(): void | Promise<void>; beforeImportRowCreate?(): void }
-  readonly #onStored?: (
-    knowledgeItem: KnowledgeItem,
-    context: { ensureIncompleteReference: boolean }
-  ) => void | Promise<void>
-  readonly #onDeleted?: (knowledgeItemId: string) => void | Promise<void>
-  readonly #controllers = new Map<string, AbortController>()
-  readonly #operations = new Map<string, Promise<KnowledgeItem>>()
+  readonly #faults: NonNullable<KnowledgeImportOptions['faults']>
+  readonly #onStored: KnowledgeImportOptions['onStored']
+  readonly #onDeleted: KnowledgeImportOptions['onDeleted']
+  readonly #operations = new Map<string, ImportOperation>()
   readonly #importSlotWaiters: Array<{
     signal: AbortSignal
     resolve: (release: () => void) => void
@@ -50,23 +94,10 @@ export class KnowledgeImportService {
     onAbort: () => void
   }> = []
   #activeImportCount = 0
-  #queue: Promise<void> = Promise.resolve()
   #publicationQueue: Promise<void> = Promise.resolve()
   #acceptingImports = true
 
-  constructor(options: {
-    projectRoot: string
-    filesystem?: ProjectFilesystem
-    projectId: string
-    database: ProjectDatabase
-    log: Pick<Logger, 'info' | 'error'>
-    faults?: { beforeTempOpen?(): void | Promise<void>; beforeImportRowCreate?(): void }
-    onStored?: (
-      knowledgeItem: KnowledgeItem,
-      context: { ensureIncompleteReference: boolean }
-    ) => void | Promise<void>
-    onDeleted?: (knowledgeItemId: string) => void | Promise<void>
-  }) {
+  constructor(options: KnowledgeImportOptions) {
     this.#filesystem = options.filesystem ?? new ProjectFilesystem(options.projectRoot)
     this.#projectId = options.projectId
     this.#database = options.database
@@ -78,43 +109,14 @@ export class KnowledgeImportService {
 
   list(): KnowledgeItem[] {
     const startedAt = Date.now()
-    const rows = this.#database.immediate(
+    const rows = this.#database.read(
       (database) =>
-        database
-          .prepare(
-            `SELECT knowledge_items.*, file_records.sha256, file_records.byte_size,
-                    file_records.mime_type, file_records.extension, imports.bytes_copied,
-                    (
-                      SELECT parse_tasks.state FROM parse_tasks
-                       WHERE parse_tasks.knowledge_item_id = knowledge_items.knowledge_item_id
-                       ORDER BY parse_tasks.created_at DESC, parse_tasks.parse_task_id DESC
-                       LIMIT 1
-                    ) AS parse_state,
-                    (
-                      SELECT normalization_runs.state FROM normalization_runs
-                       WHERE normalization_runs.knowledge_item_id =
-                             knowledge_items.knowledge_item_id
-                       ORDER BY normalization_runs.created_at DESC,
-                                normalization_runs.normalization_run_id DESC
-                       LIMIT 1
-                    ) AS normalization_state,
-                    active_parse_revisions.parse_revision_id AS active_parse_revision_id,
-                    active_parse_revisions.normalization_run_id AS active_normalization_run_id,
-                    active_normalization.block_count,
-                    active_normalization.asset_count,
-                    active_parse_revisions.activated_at
-               FROM knowledge_items
-               LEFT JOIN file_records USING (file_record_id)
-               LEFT JOIN imports USING (knowledge_item_id)
-               LEFT JOIN active_parse_revisions USING (knowledge_item_id)
-               LEFT JOIN normalization_runs AS active_normalization
-                 ON active_normalization.normalization_run_id =
-                    active_parse_revisions.normalization_run_id
-              ORDER BY knowledge_items.created_at DESC, knowledge_items.rowid DESC`
-          )
-          .all() as KnowledgeListRow[]
+        cachedStatement(
+          database,
+          `${KNOWLEDGE_ITEM_SELECT} ORDER BY knowledge_items.created_at DESC, knowledge_items.rowid DESC`
+        ).all() as KnowledgeListRow[]
     )
-    const result = knowledgeListResultSchema.parse(rows.map(toKnowledgeItem))
+    const result = rows.map(toKnowledgeItem)
     this.#log.info(
       {
         event: 'knowledge.summary.loaded',
@@ -129,12 +131,22 @@ export class KnowledgeImportService {
     return result
   }
 
+  #storedItem(knowledgeItemId: string): KnowledgeItem {
+    const row = this.#database.read(
+      (database) =>
+        cachedStatement(
+          database,
+          `${KNOWLEDGE_ITEM_SELECT} WHERE knowledge_items.knowledge_item_id = ? AND knowledge_items.state = 'stored'`
+        ).get(knowledgeItemId) as KnowledgeListRow | undefined
+    )
+    if (row === undefined)
+      throw new KnowledgeImportError('original_unavailable', 'Original is unavailable')
+    return toKnowledgeItem(row)
+  }
+
   async importPaths(paths: readonly string[]): Promise<KnowledgeItem[]> {
-    const started = await this.startImportPaths(paths)
-    const operations = started
-      .map((item) => this.#operations.get(item.knowledgeItemId))
-      .filter((operation): operation is Promise<KnowledgeItem> => operation !== undefined)
-    await Promise.allSettled(operations)
+    const batch = await this.#startBatch(paths)
+    await Promise.allSettled(batch.map((operation) => operation.result))
     return this.list()
   }
 
@@ -142,23 +154,23 @@ export class KnowledgeImportService {
     path: string,
     options: { ensureIncompleteReference?: boolean } = {}
   ): Promise<KnowledgeItem> {
-    const [started] = await this.startImportPaths([path], options)
-    if (started === undefined) throw new Error('Knowledge import did not create an item')
-    const operation = this.#operations.get(started.knowledgeItemId)
-    if (operation !== undefined) await operation
-    const item = this.list().find(
-      (candidate) => candidate.knowledgeItemId === started.knowledgeItemId
-    )
-    if (item === undefined || item.state !== 'stored') {
-      throw new Error('Knowledge attachment import did not complete')
+    const [operation] = await this.#startBatch([path], options.ensureIncompleteReference)
+    if (operation === undefined) {
+      throw new KnowledgeImportError('start_failed', 'Knowledge import did not create an item')
     }
-    return item
+    // A duplicate resolves to the existing item after publication removes its temporary row.
+    return operation.result
   }
 
-  async startImportPaths(
+  async startImportPaths(paths: readonly string[]): Promise<KnowledgeItem[]> {
+    await this.#startBatch(paths)
+    return this.list()
+  }
+
+  async #startBatch(
     paths: readonly string[],
-    options: { ensureIncompleteReference?: boolean } = {}
-  ): Promise<KnowledgeItem[]> {
+    ensureIncompleteReference = true
+  ): Promise<ImportOperation[]> {
     if (paths.length === 0) {
       throw new KnowledgeImportError('batch_count_invalid', 'Choose at least one file')
     }
@@ -173,16 +185,14 @@ export class KnowledgeImportService {
         throw new KnowledgeImportError('batch_too_large', 'The selected batch is too large')
       }
     }
+    if (!this.#acceptingImports) {
+      throw new KnowledgeImportError('project_closing', 'The project is closing')
+    }
+    const batch: ImportOperation[] = []
     for (const [index, path] of paths.entries()) {
       try {
-        await this.#serialize(async () => {
-          if (!this.#acceptingImports) {
-            throw new KnowledgeImportError('project_closing', 'The project is closing')
-          }
-          this.#startImport(path, options.ensureIncompleteReference !== false)
-        })
+        batch.push(this.#startImport(path, ensureIncompleteReference))
       } catch (err) {
-        if (err instanceof KnowledgeImportError && err.code === 'project_closing') throw err
         this.#log.error(
           {
             event: 'knowledge.import.start_failed',
@@ -195,7 +205,7 @@ export class KnowledgeImportService {
         this.#recordStartFailure(path, err)
       }
     }
-    return this.list()
+    return batch
   }
 
   cancel(knowledgeItemId: string): void {
@@ -207,26 +217,27 @@ export class KnowledgeImportService {
         )
         .run(new Date().toISOString(), knowledgeItemId)
     })
-    this.#controllers.get(knowledgeItemId)?.abort()
+    this.#operations.get(knowledgeItemId)?.controller.abort()
   }
 
   async cancelAll(): Promise<void> {
     this.#acceptingImports = false
-    for (const controller of this.#controllers.values()) controller.abort()
-    await Promise.allSettled(this.#operations.values())
+    const pending = [...this.#operations.values()]
+    for (const operation of pending) operation.controller.abort()
+    await Promise.allSettled(pending.map((operation) => operation.result))
   }
 
   async delete(knowledgeItemId: string): Promise<void> {
     this.cancel(knowledgeItemId)
     try {
-      await this.#operations.get(knowledgeItemId)
+      await this.#operations.get(knowledgeItemId)?.result
     } catch (err) {
       this.#log.error(
         { event: 'knowledge.delete.import_wait_failed', err, knowledgeItemId },
         'Knowledge import ended with an error before deletion'
       )
     }
-    const relativePath = this.#database.immediate((database) => {
+    const relativePath = this.#database.read((database) => {
       const row = database
         .prepare(
           `SELECT file_records.relative_path
@@ -267,7 +278,7 @@ export class KnowledgeImportService {
   }
 
   originalRelativePath(knowledgeItemId: string): string {
-    const row = this.#database.immediate(
+    const row = this.#database.read(
       (database) =>
         database
           .prepare(
@@ -282,31 +293,43 @@ export class KnowledgeImportService {
     return row.relative_path
   }
 
-  // A row-creation failure leaves no knowledge item behind; record a failed placeholder so
-  // the batch result and the list/status surface still show the file as failed.
-  #recordStartFailure(sourcePath: string, cause: unknown): void {
-    const originalName = basename(sourcePath).normalize('NFC')
+  #createRecords(sourcePath: string, state: 'importing' | 'failed') {
     const knowledgeItemId = randomUUID()
+    const importId = randomUUID()
+    const originalName = basename(sourcePath).normalize('NFC')
+    const displayName = sanitizeDisplayName(originalName)
+    const errorCode = state === 'failed' ? 'start_failed' : null
     const now = new Date().toISOString()
+    this.#database.immediate((database) => {
+      cachedStatement(
+        database,
+        `INSERT INTO knowledge_items (
+            knowledge_item_id, file_record_id, original_name, display_name,
+            state, error_code, created_at, updated_at
+          ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?)`
+      ).run(knowledgeItemId, originalName, displayName, state, errorCode, now, now)
+      cachedStatement(
+        database,
+        `INSERT INTO imports (
+            import_id, knowledge_item_id, state, bytes_copied,
+            cancellation_requested, error_code, created_at, updated_at
+          ) VALUES (?, ?, ?, 0, 0, ?, ?, ?)`
+      ).run(
+        importId,
+        knowledgeItemId,
+        state === 'failed' ? 'failed' : 'copying',
+        errorCode,
+        now,
+        now
+      )
+    })
+    return { knowledgeItemId, importId, originalName, displayName }
+  }
+
+  // Keep the failed file visible in the batch even if its initial transaction rolled back.
+  #recordStartFailure(sourcePath: string, cause: unknown): void {
     try {
-      this.#database.immediate((database) => {
-        database
-          .prepare(
-            `INSERT INTO knowledge_items (
-              knowledge_item_id, file_record_id, original_name, display_name,
-              state, error_code, created_at, updated_at
-            ) VALUES (?, NULL, ?, ?, 'failed', 'start_failed', ?, ?)`
-          )
-          .run(knowledgeItemId, originalName, sanitizeDisplayName(originalName), now, now)
-        database
-          .prepare(
-            `INSERT INTO imports (
-              import_id, knowledge_item_id, state, bytes_copied,
-              cancellation_requested, error_code, created_at, updated_at
-            ) VALUES (?, ?, 'failed', 0, 0, 'start_failed', ?, ?)`
-          )
-          .run(randomUUID(), knowledgeItemId, now, now)
-      })
+      this.#createRecords(sourcePath, 'failed')
     } catch (err) {
       this.#log.error(
         {
@@ -320,50 +343,24 @@ export class KnowledgeImportService {
     }
   }
 
-  #startImport(sourcePath: string, ensureIncompleteReference: boolean): void {
+  #startImport(sourcePath: string, ensureIncompleteReference: boolean): ImportOperation {
     this.#faults.beforeImportRowCreate?.()
-    const knowledgeItemId = randomUUID()
-    const importId = randomUUID()
-    const originalName = basename(sourcePath).normalize('NFC')
-    const displayName = sanitizeDisplayName(originalName)
-    const now = new Date().toISOString()
-    this.#database.immediate((database) => {
-      database
-        .prepare(
-          `INSERT INTO knowledge_items (
-            knowledge_item_id, file_record_id, original_name, display_name,
-            state, error_code, created_at, updated_at
-          ) VALUES (?, NULL, ?, ?, 'importing', NULL, ?, ?)`
-        )
-        .run(knowledgeItemId, originalName, displayName, now, now)
-      database
-        .prepare(
-          `INSERT INTO imports (
-            import_id, knowledge_item_id, state, bytes_copied,
-            cancellation_requested, error_code, created_at, updated_at
-          ) VALUES (?, ?, 'copying', 0, 0, NULL, ?, ?)`
-        )
-        .run(importId, knowledgeItemId, now, now)
-    })
+    const records = this.#createRecords(sourcePath, 'importing')
     const controller = new AbortController()
-    this.#controllers.set(knowledgeItemId, controller)
-    const operation = this.#importOne({
+    const result = this.#importOne({
+      ...records,
       sourcePath,
-      originalName,
-      displayName,
-      knowledgeItemId,
-      importId,
       ensureIncompleteReference,
       signal: controller.signal
     })
-    this.#operations.set(knowledgeItemId, operation)
-    void operation
-      // error-handling: allow owner=knowledge-import reason=background-operation
-      .catch(() => undefined)
-      .finally(() => {
-        this.#controllers.delete(knowledgeItemId)
-        this.#operations.delete(knowledgeItemId)
-      })
+    const operation = { controller, result }
+    this.#operations.set(records.knowledgeItemId, operation)
+    const retire = (): void => {
+      this.#operations.delete(records.knowledgeItemId)
+    }
+    // #importOne logs and records failures. Keep its original result for the caller.
+    void result.then(retire, retire)
+    return operation
   }
 
   async #importOne(input: {
@@ -426,7 +423,7 @@ export class KnowledgeImportService {
       }
       const sha256 = hash.digest('hex')
       const publication = await this.#serializePublication(async () => {
-        const duplicate = this.#database.immediate(
+        const duplicate = this.#database.read(
           (database) =>
             database
               .prepare(
@@ -446,9 +443,7 @@ export class KnowledgeImportService {
           })
           return {
             duplicate: true,
-            item: this.list().find(
-              (item) => item.knowledgeItemId === duplicate.knowledge_item_id
-            ) as KnowledgeItem
+            item: this.#storedItem(duplicate.knowledge_item_id)
           }
         }
         const relativePath = `knowledge/originals/sha256/${sha256.slice(0, 2)}/${sha256}/${input.displayName}`
@@ -494,9 +489,7 @@ export class KnowledgeImportService {
         uncommittedDestination = undefined
         return {
           duplicate: false,
-          item: this.list().find(
-            (item) => item.knowledgeItemId === input.knowledgeItemId
-          ) as KnowledgeItem
+          item: this.#storedItem(input.knowledgeItemId)
         }
       })
       if (publication.duplicate) return publication.item
@@ -646,15 +639,6 @@ export class KnowledgeImportService {
       waiter.resolve(() => this.#releaseImportSlot())
       return
     }
-  }
-
-  #serialize<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.#queue.then(operation, operation)
-    this.#queue = result.then(
-      () => undefined,
-      () => undefined
-    )
-    return result
   }
 
   #serializePublication<T>(operation: () => Promise<T>): Promise<T> {

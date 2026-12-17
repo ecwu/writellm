@@ -764,7 +764,6 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
       <KnowledgeManager
         key={props.projectSessionId}
         projectSessionId={props.projectSessionId}
-        projectName={props.projectName}
         onOpenManuscript={closeFind}
         onInsertCitation={async (citationKey) => {
           setPendingCitationInsert(null)

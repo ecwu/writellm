@@ -1,30 +1,16 @@
 import { createHash } from 'node:crypto'
-import {
-  access,
-  mkdir,
-  mkdtemp,
-  open,
-  readFile,
-  rename,
-  rm,
-  stat,
-  utimes,
-  writeFile
-} from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { access, mkdir, open, readFile, rename, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import pino from 'pino'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { normalizedKnowledgeBlockSchema } from '../../shared/contracts/knowledge'
 import { mineruRawManifestSchema } from '../../shared/contracts/mineru'
-import { initializeProjectDatabase } from '../project/project-database'
+import { createTestProject } from '../project/project-database.test-support'
 import { ProjectFilesystem } from '../project/project-filesystem'
-import type { ProjectManifest } from '../project/project-manifest'
 import { runKnowledgeNormalizer } from '../../workers/knowledge-normalizer'
 import type { MineruGateway } from './mineru-gateway'
 import { KnowledgeNormalizationService } from './knowledge-normalization-service'
 
-const roots: string[] = []
 const log = pino({ level: 'silent' })
 const knowledgeItemId = '11111111-1111-4111-8111-111111111111'
 const parseTaskId = '22222222-2222-4222-8222-222222222222'
@@ -43,10 +29,6 @@ const normalizeInUtility: MineruGateway['normalize'] = async (input) => {
   })
   return result
 }
-
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
-})
 
 describe('KnowledgeNormalizationService', () => {
   it('normalizes headings, tables, formulas, images, captions, lists, and provenance', async () => {
@@ -116,67 +98,56 @@ describe('KnowledgeNormalizationService', () => {
     expect(blockLines.every((block, index) => block.ordinal === index)).toBe(true)
     expect(new Set(blockLines.map((block) => block.id)).size).toBe(blockLines.length)
     expect(fixture.requestIndexRefresh).toHaveBeenCalledOnce()
-    fixture.database.close()
   })
 
   it('rejects a hash-matching raw manifest for a different Knowledge item', async () => {
     const fixture = await createFixture()
-    try {
-      await publishRaw(fixture, { contentList: Buffer.from('[]') })
-      const manifestPath = join(
-        fixture.projectRoot,
-        'knowledge',
-        'parsed',
-        knowledgeItemId,
-        parseRevisionId,
-        'manifest.json'
-      )
-      const manifest = mineruRawManifestSchema.parse(
-        JSON.parse(await readFile(manifestPath, 'utf8'))
-      )
-      const mismatched = Buffer.from(JSON.stringify({ ...manifest, knowledgeItemId: parseTaskId }))
-      await writeFile(manifestPath, mismatched)
-      fixture.database.immediate((database) => {
-        database
-          .prepare('UPDATE parse_revisions SET manifest_sha256 = ? WHERE parse_revision_id = ?')
-          .run(hash(mismatched), parseRevisionId)
-      })
+    await publishRaw(fixture, { contentList: Buffer.from('[]') })
+    const manifestPath = join(
+      fixture.projectRoot,
+      'knowledge',
+      'parsed',
+      knowledgeItemId,
+      parseRevisionId,
+      'manifest.json'
+    )
+    const manifest = mineruRawManifestSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')))
+    const mismatched = Buffer.from(JSON.stringify({ ...manifest, knowledgeItemId: parseTaskId }))
+    await writeFile(manifestPath, mismatched)
+    fixture.database.immediate((database) => {
+      database
+        .prepare('UPDATE parse_revisions SET manifest_sha256 = ? WHERE parse_revision_id = ?')
+        .run(hash(mismatched), parseRevisionId)
+    })
 
-      const service = new KnowledgeNormalizationService({ ...fixture, log })
-      await expect(
-        service.normalize(parseRevisionId, new AbortController().signal)
-      ).rejects.toThrow('Raw parse manifest provenance does not match the revision')
-      expect(
-        await fixture.database.kysely.selectFrom('normalization_runs').selectAll().execute()
-      ).toEqual([])
-    } finally {
-      fixture.database.close()
-    }
+    const service = new KnowledgeNormalizationService({ ...fixture, log })
+    await expect(service.normalize(parseRevisionId, new AbortController().signal)).rejects.toThrow(
+      'Raw parse manifest provenance does not match the revision'
+    )
+    expect(
+      await fixture.database.kysely.selectFrom('normalization_runs').selectAll().execute()
+    ).toEqual([])
   })
 
   it('requires a recorded hash to read a published normalized manifest', async () => {
     const fixture = await createFixture()
-    try {
-      await publishRaw(fixture, {
-        contentList: Buffer.from(JSON.stringify([{ type: 'text', text: 'Seed' }]))
-      })
-      const service = new KnowledgeNormalizationService({ ...fixture, log })
-      const runId = await service.normalize(parseRevisionId, new AbortController().signal)
-      await fixture.database.kysely
-        .updateTable('normalization_runs')
-        .set({ manifest_sha256: null })
-        .where('normalization_run_id', '=', runId)
-        .execute()
+    await publishRaw(fixture, {
+      contentList: Buffer.from(JSON.stringify([{ type: 'text', text: 'Seed' }]))
+    })
+    const service = new KnowledgeNormalizationService({ ...fixture, log })
+    const runId = await service.normalize(parseRevisionId, new AbortController().signal)
+    await fixture.database.kysely
+      .updateTable('normalization_runs')
+      .set({ manifest_sha256: null })
+      .where('normalization_run_id', '=', runId)
+      .execute()
 
-      await expect(service.metadata(knowledgeItemId)).rejects.toThrow(
-        'Published normalized manifest hash is missing'
-      )
-      await expect(
-        service.asset(knowledgeItemId, parseRevisionId, 'images/figure.png')
-      ).rejects.toThrow('Published normalized manifest hash is missing')
-    } finally {
-      fixture.database.close()
-    }
+    await expect(service.metadata(knowledgeItemId)).rejects.toThrow(
+      'Published normalized manifest hash is missing'
+    )
+    await expect(
+      service.asset(knowledgeItemId, parseRevisionId, 'images/figure.png')
+    ).rejects.toThrow('Published normalized manifest hash is missing')
   })
 
   it('re-normalizes the same raw revision with a new version without re-upload', async () => {
@@ -222,66 +193,59 @@ describe('KnowledgeNormalizationService', () => {
           .get() as number
     )
     expect(active).toBe(2)
-    fixture.database.close()
   })
 
   it('loads assets from the active run or the latest published version of a historical revision', async () => {
     const fixture = await createFixture()
     const image = tinyPng()
-    try {
-      await publishRaw(fixture, {
-        contentList: Buffer.from(
-          JSON.stringify([{ type: 'image', img_path: 'images/figure.png' }])
-        ),
-        image
-      })
-      const filesystem = new ProjectFilesystem(fixture.projectRoot)
-      const first = new KnowledgeNormalizationService({ ...fixture, log, filesystem })
-      const second = new KnowledgeNormalizationService({
-        ...fixture,
-        log,
-        normalizerVersion: 2
-      })
-      const signal = new AbortController().signal
-      const firstId = await first.normalize(parseRevisionId, signal)
-      const secondId = await second.normalize(parseRevisionId, signal)
-      // Retrying the first version selects it again for the same parse revision.
-      await first.normalize(parseRevisionId, signal)
-      const runs = await fixture.database.kysely
-        .selectFrom('normalization_runs')
-        .select(['normalization_run_id', 'relative_path'])
-        .execute()
-      const paths = new Map(runs.map((run) => [run.normalization_run_id, run.relative_path]))
-      const readPath = vi.spyOn(filesystem, 'assertExistingRegularFile')
-      await expect(
-        first.asset(knowledgeItemId, parseRevisionId, 'images/figure.png')
-      ).resolves.toEqual({
-        mimeType: 'image/png',
-        dataBase64: image.toString('base64')
-      })
-      expect(readPath).toHaveBeenCalledWith(`${paths.get(firstId)}/manifest.json`)
+    await publishRaw(fixture, {
+      contentList: Buffer.from(JSON.stringify([{ type: 'image', img_path: 'images/figure.png' }])),
+      image
+    })
+    const filesystem = new ProjectFilesystem(fixture.projectRoot)
+    const first = new KnowledgeNormalizationService({ ...fixture, log, filesystem })
+    const second = new KnowledgeNormalizationService({
+      ...fixture,
+      log,
+      normalizerVersion: 2
+    })
+    const signal = new AbortController().signal
+    const firstId = await first.normalize(parseRevisionId, signal)
+    const secondId = await second.normalize(parseRevisionId, signal)
+    // Retrying the first version selects it again for the same parse revision.
+    await first.normalize(parseRevisionId, signal)
+    const runs = await fixture.database.kysely
+      .selectFrom('normalization_runs')
+      .select(['normalization_run_id', 'relative_path'])
+      .execute()
+    const paths = new Map(runs.map((run) => [run.normalization_run_id, run.relative_path]))
+    const readPath = vi.spyOn(filesystem, 'assertExistingRegularFile')
+    await expect(
+      first.asset(knowledgeItemId, parseRevisionId, 'images/figure.png')
+    ).resolves.toEqual({
+      mimeType: 'image/png',
+      dataBase64: image.toString('base64')
+    })
+    expect(readPath).toHaveBeenCalledWith(`${paths.get(firstId)}/manifest.json`)
 
-      const nextTask = '66666666-6666-4666-8666-666666666666'
-      const nextRevision = '77777777-7777-4777-8777-777777777777'
-      await publishRaw(
-        fixture,
-        { contentList: Buffer.from(JSON.stringify([{ type: 'text', text: 'Next revision' }])) },
-        nextTask,
-        nextRevision,
-        2
-      )
-      await first.normalize(nextRevision, signal)
-      readPath.mockClear()
-      await expect(
-        first.asset(knowledgeItemId, parseRevisionId, 'images/figure.png')
-      ).resolves.toEqual({
-        mimeType: 'image/png',
-        dataBase64: image.toString('base64')
-      })
-      expect(readPath).toHaveBeenCalledWith(`${paths.get(secondId)}/manifest.json`)
-    } finally {
-      fixture.database.close()
-    }
+    const nextTask = '66666666-6666-4666-8666-666666666666'
+    const nextRevision = '77777777-7777-4777-8777-777777777777'
+    await publishRaw(
+      fixture,
+      { contentList: Buffer.from(JSON.stringify([{ type: 'text', text: 'Next revision' }])) },
+      nextTask,
+      nextRevision,
+      2
+    )
+    await first.normalize(nextRevision, signal)
+    readPath.mockClear()
+    await expect(
+      first.asset(knowledgeItemId, parseRevisionId, 'images/figure.png')
+    ).resolves.toEqual({
+      mimeType: 'image/png',
+      dataBase64: image.toString('base64')
+    })
+    expect(readPath).toHaveBeenCalledWith(`${paths.get(secondId)}/manifest.json`)
   })
 
   it('rejects escaped or missing assets and leaves the prior active revision unchanged', async () => {
@@ -327,7 +291,6 @@ describe('KnowledgeNormalizationService', () => {
           .get(knowledgeItemId) as string
     )
     expect(active).toBe(parseRevisionId)
-    fixture.database.close()
   })
 
   it('rejects incomplete utility output before atomic publication and activation', async () => {
@@ -374,7 +337,6 @@ describe('KnowledgeNormalizationService', () => {
           .get(knowledgeItemId) as string
     )
     expect(active).toBe(parseRevisionId)
-    fixture.database.close()
   })
 
   it.each([
@@ -428,7 +390,6 @@ describe('KnowledgeNormalizationService', () => {
     )
     expect(page.blocks.map((block) => block.text)).toEqual(expected)
     expect(page.blocks.map((block) => block.ordinal)).toEqual(expected.map((_, index) => index))
-    fixture.database.close()
   })
 
   it('keeps the newer revision active when an older normalization finishes last', async () => {
@@ -484,7 +445,6 @@ describe('KnowledgeNormalizationService', () => {
       )
     expect(runState(parseRevisionId)).toBe('published')
     expect(runState(nextRevision)).toBe('published')
-    fixture.database.close()
   })
 
   it('does not activate a run cancelled while its normalization was in flight', async () => {
@@ -550,7 +510,6 @@ describe('KnowledgeNormalizationService', () => {
       run: { state: 'failed', error_code: 'cancelled' },
       active: undefined
     })
-    fixture.database.close()
   })
 
   it('keeps a concurrent duplicate normalization of one revision consistent', async () => {
@@ -617,7 +576,6 @@ describe('KnowledgeNormalizationService', () => {
           .all(parseRevisionId) as Array<Record<string, unknown>>
     )
     expect(runsAfter).toEqual(runs)
-    fixture.database.close()
   })
 
   it('streams a near-200 MiB 20,000-block document through bounded pages and rejects oversized Markdown', async () => {
@@ -668,7 +626,6 @@ describe('KnowledgeNormalizationService', () => {
       parseRevisionId,
       byteSize: 4 * 1024 * 1024 + 1
     })
-    fixture.database.close()
   }, 30_000)
 
   it('rejects a single JSONL record above the 2 MiB line limit', async () => {
@@ -691,7 +648,6 @@ describe('KnowledgeNormalizationService', () => {
     await expect(service.metadata(knowledgeItemId)).rejects.toThrow(
       'Normalized block line exceeds the size limit'
     )
-    fixture.database.close()
   })
 
   it('invalidates verified block cache entries when file identity changes at the same size and mtime', async () => {
@@ -725,7 +681,6 @@ describe('KnowledgeNormalizationService', () => {
     await expect(service.metadata(knowledgeItemId)).rejects.toThrow(
       'Normalized blocks hash does not match'
     )
-    fixture.database.close()
   })
 })
 
@@ -735,20 +690,8 @@ async function createFixture(
     mimeType: 'application/pdf'
   }
 ) {
-  const root = await mkdtemp(join(tmpdir(), 'writellm-normalization-'))
-  roots.push(root)
-  const projectRoot = join(root, 'project.writellm')
-  await mkdir(projectRoot)
-  const manifest: ProjectManifest = {
-    format: 'writellm-project',
-    formatVersion: 1,
-    projectId: crypto.randomUUID(),
-    createdAt: '2026-07-16T00:00:00.000Z'
-  }
-  const database = await initializeProjectDatabase({
-    projectRoot,
-    manifest,
-    applicationVersion: 'test',
+  const { root, projectRoot, manifest, database } = await createTestProject('normalization', {
+    createdAt: '2026-07-16T00:00:00.000Z',
     log
   })
   const now = new Date().toISOString()

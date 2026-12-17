@@ -2160,7 +2160,22 @@ test(
       await expect(
         importDialog.getByText('A Unified Reference Import', { exact: true })
       ).toBeVisible()
-      await expect(importDialog.getByLabel('Include one primary PDF when available')).toBeChecked()
+      const reopenImport = async (): Promise<void> => {
+        await knowledge.getByRole('button', { name: 'Knowledge actions' }).click()
+        await launched.page.getByRole('menuitem', { name: 'Import available references' }).click()
+        await expect(importDialog).toBeVisible()
+      }
+      const includePdf = importDialog.getByLabel('Include one primary PDF when available')
+      const compactCandidate = importDialog.getByRole('checkbox', {
+        name: /A Compact Default Import/u
+      })
+      await expect(includePdf).toBeChecked()
+      await includePdf.uncheck()
+      await compactCandidate.uncheck()
+      await importDialog.getByRole('button', { name: 'Cancel' }).click()
+      await reopenImport()
+      await expect(includePdf).toBeChecked()
+      await expect(compactCandidate).toBeChecked()
       await importDialog.getByRole('button', { name: 'Review references and PDFs' }).click()
       await expect(
         launched.page.getByRole('dialog', { name: 'Review references and PDFs' })
@@ -2192,6 +2207,14 @@ test(
       const lastSupplement = launched.page.getByRole('checkbox', { name: /paper-20\.pdf/u })
       await expect(lastSupplement).toBeVisible()
       await lastSupplement.check()
+      await launched.page.getByRole('button', { name: 'Back', exact: true }).click()
+      await expect(compactCandidate).toBeChecked()
+      await importDialog.getByRole('button', { name: 'Review references and PDFs' }).click()
+      await expect(attentionSection).toBeVisible()
+      await expect(lastSupplement).toHaveCount(0)
+      await attentionSection.getByRole('button', { name: 'Load more attachments' }).click()
+      await expect(lastSupplement).not.toBeChecked()
+      await lastSupplement.check()
       const ambiguousPrimary = attentionSection.getByLabel(
         'Primary PDF for A Unified Reference Import'
       )
@@ -2207,6 +2230,14 @@ test(
         timeout: 20_000
       })
       await launched.page.getByRole('button', { name: 'Done', exact: true }).click()
+      await reopenImport()
+      await expect(
+        importDialog.getByText('No new references are available in this export.')
+      ).toBeVisible()
+      await expect(
+        importDialog.getByRole('button', { name: 'Review references and PDFs' })
+      ).toBeDisabled()
+      await importDialog.getByRole('button', { name: 'Cancel' }).click()
       await expect
         .poll(async () =>
           launched.page.evaluate(async () => {
@@ -2409,6 +2440,24 @@ test(
       await expect(editor).toContainText('Cancelled [@unified2026]')
       await pressAppShortcut(launched.page, 'ControlOrMeta+s')
       await expect(launched.page.getByText('Saved', { exact: true }).last()).toBeVisible()
+
+      // The first list after reopening must reflect changes made while no watcher was active.
+      await closeProject(launched.page, true)
+      const updatedTitle = 'A Revised Reference Import'
+      const updatedSource = (await readFile(bibliographyPath, 'utf8')).replace(
+        unified.title,
+        updatedTitle
+      )
+      await writeFile(bibliographyPath, updatedSource)
+      await launched.page.getByRole('button', { name: 'Open project', exact: true }).click()
+      await launched.page.getByRole('button', { name: 'Knowledge', exact: true }).click()
+      await expect(sidebar.locator(`[data-reference-id="${unified.referenceId}"]`)).toContainText(
+        updatedTitle
+      )
+      await reopenImport()
+      await expect(
+        importDialog.getByText('No new references are available in this export.')
+      ).toBeVisible()
     } finally {
       await launched.app.close()
     }

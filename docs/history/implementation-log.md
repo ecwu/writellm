@@ -3434,3 +3434,24 @@ Real OpenCode 2.5.1 with `hmsy-relay/kimi-k3.1-pro` completed Plan-to-Write/revi
 
 Evidence is under `.cache/verification/acp-conversation-packaged/`, with `narrative-evidence.json`, `tool-only-evidence.json`, reopened screenshots, and `opencode-interaction/interaction-mode-result.json` plus its final screenshot. Gate reports are `.cache/verification/1797016801006-49045-b10e1d32` (final static), `1797009618938-38400-37d4caae` (complete tests), `1797009682418-38890-34eee5e9` (App), `1797011017064-40536-a25635f0` (59 packaged scenarios), `1797016581682-47973-43a07fb8` (real OpenCode), and `1797016736756-48417-e7c17d7a` (Codex). The pnpm wrapper remains 11.17.0 while the project pins 11.28.3, so canonical direct Node entry points were used without changing the pin. No installers, commits, tags, pushes, releases, signing identity, notarization, or non-macOS runtime acceptance were produced.
 
+## 2026-12-13 Knowledge and reference maintenance
+
+[Issue 18](https://github.com/ecwu/writellm/issues/18) and [ADR 086](../adrs/086-issue-18-engineering-quality.md) guide the Knowledge split and shared setup for six service suites.
+Imports now await their own files and reuse the stored ID for duplicate content.
+[ADR 070](../adrs/070-stable-bibliographic-reference-workflow.md) governs the export watcher, session ownership, and PDF review.
+Each [IPC registrar](../adrs/091-issue-19-endpoint-authority-and-compatibility.md) now tracks its own handlers. This fixed six omissions for templates and project copies.
+
+On macOS arm64, the initial Electron suite passed 2,715 tests in 28.7s with nine optional skips.
+The unpacked App passed signature policy, inventory, 12 runtime scenarios in 40.0s, and 20 selected desktop scenarios in 77.6s.
+An extended desktop test then reproduced stale titles after reopening a project.
+The Renderer now waits for the initial bibliography read before it caches titles, even when the export is unavailable.
+The final source passed five static stages in 3.6s, 46 focused tests in 5.8s, and two build stages in 1.9s.
+All runs used zero retries. The direct Node scripts kept the project pnpm pin intact.
+
+The desktop rerun needs host approval. The packaged App predates the final Renderer fix.
+Partial attachment retries last for the current session. Other platforms remain untested.
+This work produced no migration, installer, commit, tag, or release.
+
+The user authorized the pending desktop rerun on December 13.
+The final source build passed the Zotero scenario on macOS arm64 in 6.9s with zero retries.
+After reopen, the sidebar showed the revised title and the import list excluded both existing references.

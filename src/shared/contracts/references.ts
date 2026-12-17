@@ -428,6 +428,7 @@ export type BibliographyConfirmImportSelection = z.infer<
   typeof bibliographyConfirmImportSelectionSchema
 >
 export type BibliographyImportOutcome = z.infer<typeof bibliographyImportOutcomeSchema>
+export type BibliographyConfirmImportResult = z.infer<typeof bibliographyConfirmImportResultSchema>
 export type ReferenceSettings = z.infer<typeof referenceSettingsSchema>
 export type FormattedReferenceSnapshot = z.infer<typeof formattedReferenceSnapshotSchema>
 export type LegacyCitationConversionPlan = z.infer<typeof legacyCitationConversionPlanSchema>

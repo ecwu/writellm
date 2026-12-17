@@ -17,6 +17,9 @@ import { ChangeSetBatchService } from '../agent/change-set-batch-service'
 import { MainAgentReadTools } from '../agent/read-tools'
 import { MainAgentTools } from '../agent/tools'
 import { AgentSessionService } from '../agent/session-service'
+import { AcpAgentSessionRuntime } from '../agent/acp-runtime'
+import { AcpModelCatalogService } from '../agent/acp-model-catalog'
+import { AcpContextDelivery } from '../agent/acp-context'
 import { recoverInterruptedAgentWork } from '../agent/session-recovery'
 import { AgentTraceRepository } from '../agent/trace-repository'
 import { ManuscriptCommentService } from '../manuscript/comment-service'
@@ -206,6 +209,21 @@ export function composeKnowledgeRuntime(
       isRetrievalAvailable: () => projectIndex.isRetrievalAvailable(),
       log: createLogger('agent', 'read-tools')
     })
+    const acpContext = new AcpContextDelivery({
+      projectSessionId,
+      manuscript,
+      readTools: agentReadTools,
+      flushEditor: (sessionId, sectionIds) => getFlushForAgentMutation()(sessionId, sectionIds),
+      log: createLogger('agent', 'acp-context')
+    })
+    const acpRuntime = new AcpAgentSessionRuntime({
+      projectRoot,
+      context: acpContext,
+      log: createLogger('agent', 'acp-runtime')
+    })
+    const acpModels = new AcpModelCatalogService({
+      log: createLogger('agent', 'acp-model-catalog')
+    })
     const writingTasks = new WritingTaskService({
       database,
       log: createLogger('agent', 'writing-tasks')
@@ -244,6 +262,9 @@ export function composeKnowledgeRuntime(
       agentCatalog: agentProviderCatalog,
       attachments: agentAttachments,
       runtime: agentModel,
+      acpRuntime,
+      acpModels,
+      acpContext,
       contextBuilder: agentReadTools.contextBuilder(),
       skillRouter: writingSkillRuntime,
       tools: agentTools,
@@ -365,7 +386,9 @@ export function composeKnowledgeRuntime(
       terminateWorkers: async () => {
         await agentMutations.cancelAllImageGenerations()
         await knowledgeChat.close()
+        await acpModels.close()
         await agentSessions.close()
+        await acpRuntime.close()
         await projectIndex.terminate()
       }
     }

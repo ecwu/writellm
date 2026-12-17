@@ -352,8 +352,7 @@ if (!hasSingleInstanceLock) {
       const bibliographyConnectors = new BibliographyConnectorService({
         repository: new BibliographyConnectorRepository(appDatabase),
         log: loggerSystem.createModuleLogger('knowledge', 'bibliography-connector'),
-        resolveLibrary: (projectId) => projectManager.activeReferenceLibrary(projectId),
-        resolveKnowledgeImports: (projectId) => projectManager.activeKnowledgeImports(projectId)
+        resolveProject: (projectId) => projectManager.activeBibliographyProject(projectId)
       })
       const pdfPreview = new PdfPreviewCapabilities({
         isSessionActive: (projectSessionId) => projectManager.isSessionActive(projectSessionId),
@@ -587,6 +586,7 @@ if (!hasSingleInstanceLock) {
           agentIpc.revokeSession(projectSessionId)
           await agentAttachmentIpc.revokeSession(projectSessionId)
           notebookIpc.revokeSession(projectSessionId)
+          bibliographyConnectors.revokeSession(projectSessionId)
           pdfPreview.revokeSession(projectSessionId)
           assetPreview.revokeSession(projectSessionId)
         }

@@ -819,40 +819,7 @@ export function registerProjectIpc(options: RegisterProjectIpcOptions): () => vo
 
   return () => {
     subscriptions.clear()
-    for (const channel of [
-      IPC_CHANNELS.projectGetLifecycle,
-      IPC_CHANNELS.projectGetRecent,
-      IPC_CHANNELS.projectRemoveRecent,
-      IPC_CHANNELS.projectCreate,
-      IPC_CHANNELS.projectOpen,
-      IPC_CHANNELS.projectOpenRecent,
-      IPC_CHANNELS.projectSwitch,
-      IPC_CHANNELS.projectClose,
-      IPC_CHANNELS.projectRecoveryRetryOpen,
-      IPC_CHANNELS.projectRecoveryStaleLock,
-      IPC_CHANNELS.projectRecoveryRetryClose,
-      IPC_CHANNELS.projectRecoveryDiscardIncompleteCreate,
-      IPC_CHANNELS.projectRecoveryLocateMoved,
-      IPC_CHANNELS.projectRecoveryRebuildManifest,
-      IPC_CHANNELS.projectRecoveryExportDiagnostics,
-      IPC_CHANNELS.projectRecoveryReturnToClosed,
-      IPC_CHANNELS.projectSnapshotCreate,
-      IPC_CHANNELS.projectSnapshotRestore,
-      IPC_CHANNELS.projectManuscriptExport,
-      IPC_CHANNELS.projectManuscriptExportCancel,
-      IPC_CHANNELS.projectHistoryStatus,
-      IPC_CHANNELS.projectHistoryEnable,
-      IPC_CHANNELS.projectHistoryDismissPrompt,
-      IPC_CHANNELS.projectHistoryCreateCheckpoint,
-      IPC_CHANNELS.projectHistoryListCheckpoints,
-      IPC_CHANNELS.projectHistoryCompareState,
-      IPC_CHANNELS.projectHistoryRestoreCheckpoint,
-      IPC_CHANNELS.projectHistoryReinitialize,
-      IPC_CHANNELS.projectSubscribeLifecycle,
-      IPC_CHANNELS.projectUnsubscribeLifecycle
-    ]) {
-      ipc.removeHandler(channel)
-    }
+    handle.dispose()
   }
 }
 

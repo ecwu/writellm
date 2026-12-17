@@ -1,9 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, mkdir, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import pino from 'pino'
-import { afterEach, expect, vi } from 'vitest'
+import { expect, vi } from 'vitest'
 import type { AgentRuntimeEvent } from '../../shared/contracts/agent'
 import type { AgentToolRequest, AgentToolResponse } from '../../shared/contracts/agent-tools'
 import type { KnowledgeItem } from '../../shared/contracts/knowledge'
@@ -14,7 +10,7 @@ import type {
   AgentSessionRunInput,
   AgentSessionRuntime
 } from '../providers/gateways'
-import { initializeProjectDatabase, type ProjectDatabase } from '../project/project-database'
+import { createTestProject } from '../project/project-database.test-support'
 import type { CurrentIndexedSourceSnapshot } from '../search/index-service'
 import { KnowledgeChatService, type KnowledgeChatServiceOptions } from './knowledge-chat-service'
 
@@ -23,14 +19,6 @@ const projectSessionId = '019d0000-0000-7000-8000-000000000411'
 export const sourceA = '019d0000-0000-7000-8000-000000000412'
 export const sourceB = '019d0000-0000-7000-8000-000000000413'
 export const citationId = `citation-${'a'.repeat(40)}`
-const log = pino({ level: 'silent' })
-const roots: string[] = []
-const databases: ProjectDatabase[] = []
-
-afterEach(async () => {
-  for (const database of databases.splice(0)) database.close()
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
-})
 
 function item(knowledgeItemId: string, displayName: string): KnowledgeItem {
   return {
@@ -314,22 +302,10 @@ export async function harness(
       }))
     })
   )
-  const root = await mkdtemp(join(tmpdir(), 'writellm-notebook-agent-'))
-  roots.push(root)
-  const projectRoot = join(root, 'Notebook.writellm')
-  await mkdir(projectRoot)
-  const database = await initializeProjectDatabase({
-    projectRoot,
-    manifest: {
-      format: 'writellm-project',
-      formatVersion: 1,
-      projectId,
-      createdAt: '2026-08-23T00:00:00.000Z'
-    },
-    applicationVersion: 'test',
-    log
+  const { database } = await createTestProject('notebook-agent', {
+    projectId,
+    createdAt: '2026-08-23T00:00:00.000Z'
   })
-  databases.push(database)
   const serviceOptions: KnowledgeChatServiceOptions = {
     projectId,
     projectSessionId,

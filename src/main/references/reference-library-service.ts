@@ -6,7 +6,6 @@ import type { KnowledgeItem } from '../../shared/contracts/knowledge'
 import {
   bibliographyImportCandidateSchema,
   bibliographyImportIssueSchema,
-  referenceItemSchema,
   referenceListResultSchema,
   type BibliographyConnector,
   type BibliographyImportTarget,
@@ -28,6 +27,13 @@ import { searchReferenceCandidates, type ReferenceSearchRecord } from './referen
 
 type ReferenceLog = Pick<Logger, 'info' | 'warn' | 'error'>
 
+// Both the library and the import review show the primary file before any supplements.
+const LINKED_FILE_IDS = `(
+  SELECT json_group_array(knowledge_item_id ORDER BY relationship, knowledge_item_id)
+    FROM knowledge_reference_links AS link
+   WHERE link.reference_id = item.reference_id
+)`
+
 export class ReferenceLibraryService {
   readonly #database: ProjectDatabase
   readonly #log: ReferenceLog
@@ -37,11 +43,12 @@ export class ReferenceLibraryService {
     this.#log = options.log
   }
 
-  ensureIncompleteForKnowledge(item: KnowledgeItem): ReferenceItem {
+  ensureIncompleteForKnowledge(item: KnowledgeItem): void {
     const referenceId = item.knowledgeItemId
     const citationKey = `doc-${item.knowledgeItemId.replaceAll('-', '').toLowerCase()}`
     const now = new Date().toISOString()
-    this.#database.immediate((database) => {
+    const created = this.#database.immediate((database) => {
+      if (this.referenceIdForKnowledge(item.knowledgeItemId) !== null) return false
       database
         .prepare(
           `INSERT OR IGNORE INTO reference_items (
@@ -59,14 +66,14 @@ export class ReferenceLibraryService {
         )
       database
         .prepare(
-          `INSERT OR IGNORE INTO knowledge_reference_links (
+          `INSERT INTO knowledge_reference_links (
              reference_id, knowledge_item_id, relationship, created_at
            ) VALUES (?, ?, 'primary', ?)`
         )
         .run(referenceId, item.knowledgeItemId, now)
+      return true
     })
-    const created = this.list().find((reference) => reference.referenceId === referenceId)
-    if (created === undefined) throw new Error('Incomplete Knowledge reference was not created')
+    if (!created) return
     this.#log.info(
       {
         event: 'reference.knowledge_incomplete.created',
@@ -75,15 +82,23 @@ export class ReferenceLibraryService {
       },
       'Incomplete reference ensured for Knowledge item'
     )
-    return created
   }
 
   list(query = ''): ReferenceItem[] {
-    return this.#database.immediate((database) => {
+    return this.#database.read((database) => {
       const normalizedQuery = query.trim().toLocaleLowerCase()
-      const rows = database
-        .prepare(
-          `SELECT item.*,
+      const rows = cachedStatement(
+        database,
+        `SELECT item.*,
+                  ${LINKED_FILE_IDS} AS links_json,
+                  (
+                    SELECT json_group_array(json_object(
+                      'role', role, 'ordinal', ordinal, 'given', given_name,
+                      'family', family_name, 'literal', literal_name
+                    ) ORDER BY role, ordinal)
+                      FROM reference_creators AS creator
+                     WHERE creator.reference_id = item.reference_id
+                  ) AS creators_json,
                   COALESCE(binding.sync_status, 'unbound') AS sync_status,
                   EXISTS (
                     SELECT 1 FROM knowledge_reference_links AS link
@@ -92,55 +107,29 @@ export class ReferenceLibraryService {
                   ) AS evidence_available
              FROM reference_items AS item
              LEFT JOIN reference_import_bindings AS binding USING (reference_id)
-            WHERE ? = ''
-               OR lower(item.title) LIKE '%' || ? || '%'
-               OR lower(item.citation_key) LIKE '%' || ? || '%'
-               OR lower(COALESCE(item.container_title, '')) LIKE '%' || ? || '%'
-               OR CAST(COALESCE(item.issued_year, '') AS TEXT) LIKE '%' || ? || '%'
+            WHERE @query = ''
+               OR lower(item.title) LIKE '%' || @query || '%'
+               OR lower(item.citation_key) LIKE '%' || @query || '%'
+               OR lower(COALESCE(item.container_title, '')) LIKE '%' || @query || '%'
+               OR CAST(COALESCE(item.issued_year, '') AS TEXT) LIKE '%' || @query || '%'
                OR EXISTS (
                  SELECT 1 FROM reference_creators AS creator
                   WHERE creator.reference_id = item.reference_id
                     AND lower(COALESCE(creator.family_name, creator.literal_name, ''))
-                        LIKE '%' || ? || '%'
+                        LIKE '%' || @query || '%'
                )
             ORDER BY lower(item.title), item.citation_key
             LIMIT 10000`
-        )
-        .all(
-          normalizedQuery,
-          normalizedQuery,
-          normalizedQuery,
-          normalizedQuery,
-          normalizedQuery,
-          normalizedQuery
-        ) as ReferenceRow[]
-      const creatorStatement = database.prepare(
-        `SELECT role, ordinal, given_name, family_name, literal_name
-           FROM reference_creators WHERE reference_id = ? ORDER BY role, ordinal`
-      )
-      const linkStatement = database
-        .prepare(
-          `SELECT knowledge_item_id FROM knowledge_reference_links
-            WHERE reference_id = ? ORDER BY relationship, knowledge_item_id`
-        )
-        .pluck()
-      return referenceListResultSchema.parse(
-        rows.map((row) =>
-          projectReference(
-            row,
-            creatorStatement.all(row.reference_id) as CreatorRow[],
-            linkStatement.all(row.reference_id) as string[]
-          )
-        )
-      )
+      ).all({ query: normalizedQuery }) as ReferenceRow[]
+      return referenceListResultSchema.parse(rows.map(projectReference))
     })
   }
 
   search(query = ''): ReferenceSearchResult {
-    const records = this.#database.immediate((database) => {
-      const rows = database
-        .prepare(
-          `SELECT item.reference_id, item.citation_key, item.title, item.issued_year,
+    const records = this.#database.read((database) => {
+      const rows = cachedStatement(
+        database,
+        `SELECT item.reference_id, item.citation_key, item.title, item.issued_year,
                   COALESCE(
                     (
                       SELECT json_group_array(
@@ -162,56 +151,37 @@ export class ReferenceLibraryService {
                   ) AS authors_json
              FROM reference_items AS item
             ORDER BY item.reference_id`
-        )
-        .all() as ReferenceSearchRow[]
+      ).all() as ReferenceSearchRow[]
       return rows.map(toReferenceSearchRecord)
     })
     return searchReferenceCandidates(records, query)
   }
 
   settings(): ReferenceSettings {
-    return this.#database.immediate((database) => {
-      const row = database
-        .prepare(
-          `SELECT style_id, locale, custom_style_sha256
-             FROM reference_settings WHERE singleton_id = 1`
-        )
-        .get() as {
-        style_id: string
-        locale: string
-        custom_style_sha256: string | null
-      }
-      return {
-        styleId: row.style_id,
-        locale: row.locale,
-        customStyleSha256: row.custom_style_sha256
-      }
-    })
+    const { styleId, locale, customStyleSha256 } = this.formattingSettings()
+    return { styleId, locale, customStyleSha256 }
   }
 
   eligibleImportTargets(): BibliographyImportTarget[] {
-    const targets: BibliographyImportTarget[] = []
-    for (const reference of this.list()) {
-      if (reference.metadataCompleteness === 'incomplete' && reference.syncStatus === 'unbound') {
-        targets.push({
-          referenceId: reference.referenceId,
-          citationKey: reference.citationKey,
-          title: reference.title,
-          kind: 'complete_incomplete',
-          knowledgeItemIds: reference.knowledgeItemIds
-        })
-      }
-      if (reference.syncStatus === 'relink_required') {
-        targets.push({
-          referenceId: reference.referenceId,
-          citationKey: reference.citationKey,
-          title: reference.title,
-          kind: 'relink',
-          knowledgeItemIds: reference.knowledgeItemIds
-        })
-      }
-    }
-    return targets
+    return this.#database.read((database) => {
+      const targets = cachedStatement(
+        database,
+        `SELECT item.reference_id AS referenceId, item.citation_key AS citationKey, item.title,
+                ${LINKED_FILE_IDS} AS links_json,
+                CASE WHEN binding.sync_status = 'relink_required' THEN 'relink'
+                     ELSE 'complete_incomplete' END AS kind
+           FROM reference_items AS item
+           LEFT JOIN reference_import_bindings AS binding USING (reference_id)
+          WHERE (item.metadata_completeness = 'incomplete' AND binding.reference_id IS NULL)
+             OR binding.sync_status = 'relink_required'
+          ORDER BY lower(item.title), item.citation_key
+          LIMIT 10000`
+      ).all() as Array<Omit<BibliographyImportTarget, 'knowledgeItemIds'> & { links_json: string }>
+      return targets.map(({ links_json, ...target }) => ({
+        ...target,
+        knowledgeItemIds: JSON.parse(links_json) as string[]
+      }))
+    })
   }
 
   setSettings(styleId: string, locale: string): ReferenceSettings {
@@ -230,13 +200,12 @@ export class ReferenceLibraryService {
   }
 
   formattingSettings(): ReferenceSettings & { customStyleRelativePath: string | null } {
-    return this.#database.immediate((database) => {
-      const row = database
-        .prepare(
-          `SELECT style_id, locale, custom_style_relative_path, custom_style_sha256
+    return this.#database.read((database) => {
+      const row = cachedStatement(
+        database,
+        `SELECT style_id, locale, custom_style_relative_path, custom_style_sha256
              FROM reference_settings WHERE singleton_id = 1`
-        )
-        .get() as {
+      ).get() as {
         style_id: string
         locale: string
         custom_style_relative_path: string | null
@@ -298,35 +267,36 @@ export class ReferenceLibraryService {
       }>
       const incoming = new Map(options.source.items.map((item) => [item.upstreamKey, item]))
       const now = new Date().toISOString()
-      const transaction = database.transaction(() => {
-        for (const binding of bindings) {
-          const sourceItem = incoming.get(binding.upstream_key)
-          if (sourceItem === undefined) {
-            cachedStatement(
-              database,
-              `UPDATE reference_import_bindings
-                    SET sync_status = 'relink_required', updated_at = ?
-                  WHERE reference_id = ?`
-            ).run(now, binding.reference_id)
-            continue
-          }
-          if (binding.source_fingerprint !== sourceItem.fingerprint) {
-            updateReferenceMetadata(database, binding.reference_id, sourceItem.item, now)
-          }
-          database
-            .prepare(
-              `UPDATE reference_import_bindings
-                  SET source_fingerprint = ?, sync_status = 'synced',
-                      last_synced_at = ?, updated_at = ?
+      for (const binding of bindings) {
+        const sourceItem = incoming.get(binding.upstream_key)
+        if (sourceItem === undefined) {
+          cachedStatement(
+            database,
+            `UPDATE reference_import_bindings
+                  SET sync_status = 'relink_required', updated_at = ?
                 WHERE reference_id = ?`
-            )
-            .run(sourceItem.fingerprint, now, now, binding.reference_id)
+          ).run(now, binding.reference_id)
+          continue
         }
-      })
-      transaction.immediate()
+        if (binding.source_fingerprint !== sourceItem.fingerprint) {
+          updateReferenceMetadata(database, binding.reference_id, sourceItem.item, now)
+        }
+        cachedStatement(
+          database,
+          `UPDATE reference_import_bindings
+                SET source_fingerprint = ?, sync_status = 'synced',
+                    last_synced_at = ?, updated_at = ?
+              WHERE reference_id = ?`
+        ).run(sourceItem.fingerprint, now, now, binding.reference_id)
+      }
       return new Map(bindings.map((binding) => [binding.upstream_key, binding.reference_id]))
     })
-    const reservedKeys = new Set(this.list().map((item) => item.citationKey))
+    const reservedKeys = this.#database.read(
+      (database) =>
+        new Set(
+          database.prepare('SELECT citation_key FROM reference_items').pluck().all() as string[]
+        )
+    )
     const candidates = options.source.items.map((sourceItem) => {
       const proposedCitationKey = createCitationKey({ ...sourceItem, reservedKeys })
       reservedKeys.add(proposedCitationKey)
@@ -368,68 +338,6 @@ export class ReferenceLibraryService {
     }
   }
 
-  importCandidates(options: {
-    connectorId: string
-    sourceFormat: 'better-csl-json' | 'bibtex'
-    source: ParsedReferenceSource
-    candidateIds: ReadonlySet<string>
-  }): ReferenceItem[] {
-    const selected = options.source.items.filter((item) =>
-      options.candidateIds.has(item.fingerprint)
-    )
-    if (selected.length !== options.candidateIds.size) {
-      throw new Error('One or more bibliography candidates are stale or unavailable')
-    }
-    this.#database.immediate((database) => {
-      const reservedKeys = new Set(
-        database.prepare('SELECT citation_key FROM reference_items').pluck().all() as string[]
-      )
-      const now = new Date().toISOString()
-      const transaction = database.transaction(() => {
-        for (const sourceItem of selected) {
-          const existing = cachedStatement(
-            database,
-            `SELECT reference_id FROM reference_import_bindings
-                WHERE connector_id = ? AND upstream_key = ?`,
-            { pluck: true }
-          ).get(options.connectorId, sourceItem.upstreamKey)
-          if (existing !== undefined) continue
-          const referenceId = randomUUID()
-          const citationKey = createCitationKey({ ...sourceItem, reservedKeys })
-          reservedKeys.add(citationKey)
-          insertReference(database, referenceId, citationKey, sourceItem, now)
-          database
-            .prepare(
-              `INSERT INTO reference_import_bindings (
-                reference_id, connector_id, upstream_key, source_format, source_fingerprint,
-                sync_status, last_synced_at, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, 'synced', ?, ?, ?)`
-            )
-            .run(
-              referenceId,
-              options.connectorId,
-              sourceItem.upstreamKey,
-              options.sourceFormat,
-              sourceItem.fingerprint,
-              now,
-              now,
-              now
-            )
-        }
-      })
-      transaction.immediate()
-    })
-    this.#log.info(
-      {
-        event: 'reference.import.completed',
-        connectorId: options.connectorId,
-        importedCount: selected.length
-      },
-      'Bibliography References imported'
-    )
-    return this.list()
-  }
-
   materializeCandidate(options: {
     connectorId: string
     sourceFormat: 'better-csl-json' | 'bibtex'
@@ -438,108 +346,76 @@ export class ReferenceLibraryService {
   }): string {
     const referenceId = this.#database.immediate((database) => {
       const now = new Date().toISOString()
-      const transaction = database.transaction(() => {
-        const upstreamOwner = database
-          .prepare(
-            `SELECT reference_id FROM reference_import_bindings
-              WHERE connector_id = ? AND upstream_key = ?`
-          )
-          .pluck()
-          .get(options.connectorId, options.sourceItem.upstreamKey) as string | undefined
-        if (upstreamOwner !== undefined) {
-          if (options.targetReferenceId !== null && options.targetReferenceId !== upstreamOwner) {
-            throw new Error('Bibliography candidate is already bound to another Reference')
-          }
-          return upstreamOwner
+      const upstreamOwner = this.referenceIdForBinding(
+        options.connectorId,
+        options.sourceItem.upstreamKey
+      )
+      if (upstreamOwner !== null) {
+        if (options.targetReferenceId !== null && options.targetReferenceId !== upstreamOwner) {
+          throw new Error('Bibliography candidate is already bound to another Reference')
         }
+        return upstreamOwner
+      }
 
-        if (options.targetReferenceId !== null) {
-          const target = database
-            .prepare(
-              `SELECT item.metadata_completeness, binding.connector_id, binding.sync_status
-                 FROM reference_items AS item
-                 LEFT JOIN reference_import_bindings AS binding USING (reference_id)
-                WHERE item.reference_id = ?`
-            )
-            .get(options.targetReferenceId) as
-            | {
-                metadata_completeness: 'complete' | 'partial' | 'incomplete'
-                connector_id: string | null
-                sync_status: 'synced' | 'changed' | 'relink_required' | 'source_unavailable' | null
-              }
-            | undefined
-          const mayComplete =
-            target?.metadata_completeness === 'incomplete' && target.connector_id === null
-          const mayRelink =
-            target?.connector_id === options.connectorId && target.sync_status === 'relink_required'
-          if (!mayComplete && !mayRelink) {
-            throw new Error('Selected Reference is not eligible for completion or relinking')
-          }
-          updateReferenceMetadata(database, options.targetReferenceId, options.sourceItem.item, now)
-          if (mayRelink) {
-            database
-              .prepare(
-                `UPDATE reference_import_bindings
-                    SET upstream_key = ?, source_format = ?, source_fingerprint = ?,
-                        sync_status = 'synced', last_synced_at = ?, updated_at = ?
-                  WHERE reference_id = ?`
-              )
-              .run(
-                options.sourceItem.upstreamKey,
-                options.sourceFormat,
-                options.sourceItem.fingerprint,
-                now,
-                now,
-                options.targetReferenceId
-              )
-          } else {
-            database
-              .prepare(
-                `INSERT INTO reference_import_bindings (
-                  reference_id, connector_id, upstream_key, source_format, source_fingerprint,
-                  sync_status, last_synced_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 'synced', ?, ?, ?)`
-              )
-              .run(
-                options.targetReferenceId,
-                options.connectorId,
-                options.sourceItem.upstreamKey,
-                options.sourceFormat,
-                options.sourceItem.fingerprint,
-                now,
-                now,
-                now
-              )
-          }
-          return options.targetReferenceId
-        }
-
-        const reservedKeys = new Set(
-          database.prepare('SELECT citation_key FROM reference_items').pluck().all() as string[]
+      const id = options.targetReferenceId ?? randomUUID()
+      if (options.targetReferenceId === null) {
+        const reserved = cachedStatement(
+          database,
+          'SELECT 1 FROM reference_items WHERE citation_key = ?'
         )
-        const createdReferenceId = randomUUID()
-        const citationKey = createCitationKey({ ...options.sourceItem, reservedKeys })
-        insertReference(database, createdReferenceId, citationKey, options.sourceItem, now)
-        database
-          .prepare(
-            `INSERT INTO reference_import_bindings (
-              reference_id, connector_id, upstream_key, source_format, source_fingerprint,
-              sync_status, last_synced_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'synced', ?, ?, ?)`
-          )
-          .run(
-            createdReferenceId,
-            options.connectorId,
-            options.sourceItem.upstreamKey,
-            options.sourceFormat,
-            options.sourceItem.fingerprint,
-            now,
-            now,
-            now
-          )
-        return createdReferenceId
-      })
-      return transaction.immediate()
+        const citationKey = createCitationKey({
+          ...options.sourceItem,
+          reservedKeys: { has: (key) => reserved.get(key) !== undefined }
+        })
+        insertReference(database, id, citationKey, options.sourceItem, now)
+      } else {
+        const target = cachedStatement(
+          database,
+          `SELECT item.metadata_completeness, binding.connector_id, binding.sync_status
+             FROM reference_items AS item
+             LEFT JOIN reference_import_bindings AS binding USING (reference_id)
+            WHERE item.reference_id = ?`
+        ).get(id) as
+          | {
+              metadata_completeness: string
+              connector_id: string | null
+              sync_status: string | null
+            }
+          | undefined
+        const mayComplete =
+          target?.metadata_completeness === 'incomplete' && target.connector_id === null
+        const mayRelink =
+          target?.connector_id === options.connectorId && target.sync_status === 'relink_required'
+        if (!mayComplete && !mayRelink) {
+          throw new Error('Selected Reference is not eligible for completion or relinking')
+        }
+        updateReferenceMetadata(database, id, options.sourceItem.item, now)
+      }
+
+      cachedStatement(
+        database,
+        `INSERT INTO reference_import_bindings (
+           reference_id, connector_id, upstream_key, source_format, source_fingerprint,
+           sync_status, last_synced_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, 'synced', ?, ?, ?)
+         ON CONFLICT(reference_id) DO UPDATE SET
+           upstream_key = excluded.upstream_key,
+           source_format = excluded.source_format,
+           source_fingerprint = excluded.source_fingerprint,
+           sync_status = excluded.sync_status,
+           last_synced_at = excluded.last_synced_at,
+           updated_at = excluded.updated_at`
+      ).run(
+        id,
+        options.connectorId,
+        options.sourceItem.upstreamKey,
+        options.sourceFormat,
+        options.sourceItem.fingerprint,
+        now,
+        now,
+        now
+      )
+      return id
     })
     this.#log.info(
       {
@@ -570,41 +446,31 @@ export class ReferenceLibraryService {
       if (existing !== undefined && existing.reference_id !== referenceId) {
         return { state: 'conflict' as const, conflictingReferenceId: existing.reference_id }
       }
-      const now = new Date().toISOString()
-      const transaction = database.transaction(() => {
-        if (relationship === 'primary') {
-          database
-            .prepare(
-              `UPDATE knowledge_reference_links SET relationship = 'supplement'
-                WHERE reference_id = ? AND relationship = 'primary'`
-            )
-            .run(referenceId)
-        }
-        if (existing === undefined) {
-          database
-            .prepare(
-              `INSERT INTO knowledge_reference_links
-                (reference_id, knowledge_item_id, relationship, created_at)
-               VALUES (?, ?, ?, ?)`
-            )
-            .run(referenceId, knowledgeItemId, relationship, now)
-        } else if (existing.relationship !== relationship) {
-          database
-            .prepare(
-              `UPDATE knowledge_reference_links SET relationship = ?
-                WHERE reference_id = ? AND knowledge_item_id = ?`
-            )
-            .run(relationship, referenceId, knowledgeItemId)
-        }
-      })
-      transaction.immediate()
-      return {
-        state:
-          existing !== undefined && existing.relationship === relationship
-            ? ('already' as const)
-            : ('linked' as const),
-        conflictingReferenceId: null
+      if (existing?.relationship === relationship) {
+        return { state: 'already' as const, conflictingReferenceId: null }
       }
+      if (relationship === 'primary') {
+        cachedStatement(
+          database,
+          `UPDATE knowledge_reference_links SET relationship = 'supplement'
+            WHERE reference_id = ? AND relationship = 'primary'`
+        ).run(referenceId)
+      }
+      if (existing === undefined) {
+        cachedStatement(
+          database,
+          `INSERT INTO knowledge_reference_links
+            (reference_id, knowledge_item_id, relationship, created_at)
+           VALUES (?, ?, ?, ?)`
+        ).run(referenceId, knowledgeItemId, relationship, new Date().toISOString())
+      } else {
+        cachedStatement(
+          database,
+          `UPDATE knowledge_reference_links SET relationship = ?
+            WHERE reference_id = ? AND knowledge_item_id = ?`
+        ).run(relationship, referenceId, knowledgeItemId)
+      }
+      return { state: 'linked' as const, conflictingReferenceId: null }
     })
     this.#log.info(
       {
@@ -620,70 +486,31 @@ export class ReferenceLibraryService {
   }
 
   referenceIdForBinding(connectorId: string, upstreamKey: string): string | null {
-    return this.#database.immediate(
+    return this.#database.read(
       (database) =>
-        (database
-          .prepare(
-            `SELECT reference_id FROM reference_import_bindings
-              WHERE connector_id = ? AND upstream_key = ?`
-          )
-          .pluck()
-          .get(connectorId, upstreamKey) as string | undefined) ?? null
+        (cachedStatement(
+          database,
+          'SELECT reference_id FROM reference_import_bindings WHERE connector_id = ? AND upstream_key = ?',
+          { pluck: true }
+        ).get(connectorId, upstreamKey) as string | undefined) ?? null
     )
   }
 
   referenceIdForKnowledge(knowledgeItemId: string): string | null {
-    return this.#database.immediate(
+    return this.#database.read(
       (database) =>
-        (database
-          .prepare(`SELECT reference_id FROM knowledge_reference_links WHERE knowledge_item_id = ?`)
-          .pluck()
-          .get(knowledgeItemId) as string | undefined) ?? null
-    )
-  }
-
-  linkKnowledge(
-    referenceId: string,
-    knowledgeItemId: string,
-    relationship: 'primary' | 'supplement' = 'primary'
-  ): void {
-    const now = new Date().toISOString()
-    this.#database.immediate((database) => {
-      const transaction = database.transaction(() => {
-        if (relationship === 'primary') {
-          database
-            .prepare(
-              `UPDATE knowledge_reference_links SET relationship = 'supplement'
-                WHERE reference_id = ? AND relationship = 'primary'`
-            )
-            .run(referenceId)
-        }
-        database
-          .prepare(
-            `INSERT INTO knowledge_reference_links
-              (reference_id, knowledge_item_id, relationship, created_at)
-             VALUES (?, ?, ?, ?)
-             ON CONFLICT(knowledge_item_id) DO UPDATE SET
-               reference_id = excluded.reference_id,
-               relationship = excluded.relationship`
-          )
-          .run(referenceId, knowledgeItemId, relationship, now)
-      })
-      transaction.immediate()
-    })
-    this.#log.info(
-      {
-        event: 'reference.knowledge_link.completed',
-        referenceId,
-        knowledgeItemId,
-        relationship
-      },
-      'Knowledge source linked to Reference'
+        (cachedStatement(
+          database,
+          'SELECT reference_id FROM knowledge_reference_links WHERE knowledge_item_id = ?',
+          { pluck: true }
+        ).get(knowledgeItemId) as string | undefined) ?? null
     )
   }
 }
 
 interface ReferenceRow {
+  creators_json: string
+  links_json: string
   reference_id: string
   citation_key: string
   csl_type: string
@@ -699,14 +526,6 @@ interface ReferenceRow {
   evidence_available: number
   created_at: string
   updated_at: string
-}
-
-interface CreatorRow {
-  role: 'author' | 'editor' | 'translator' | 'container-author'
-  ordinal: number
-  given_name: string | null
-  family_name: string | null
-  literal_name: string | null
 }
 
 interface ReferenceSearchRow {
@@ -742,12 +561,8 @@ function toReferenceSearchRecord(row: ReferenceSearchRow): ReferenceSearchRecord
   }
 }
 
-function projectReference(
-  row: ReferenceRow,
-  creators: CreatorRow[],
-  links: string[]
-): ReferenceItem {
-  return referenceItemSchema.parse({
+function projectReference(row: ReferenceRow) {
+  return {
     referenceId: row.reference_id,
     citationKey: row.citation_key,
     cslType: row.csl_type,
@@ -758,20 +573,14 @@ function projectReference(
     isbn: row.isbn,
     url: row.url,
     csl: JSON.parse(row.csl_json) as unknown,
-    creators: creators.map((creator) => ({
-      role: creator.role,
-      ordinal: creator.ordinal,
-      given: creator.given_name,
-      family: creator.family_name,
-      literal: creator.literal_name
-    })),
+    creators: JSON.parse(row.creators_json) as unknown,
     metadataCompleteness: row.metadata_completeness,
     syncStatus: row.sync_status,
     evidenceAvailable: row.evidence_available === 1,
-    knowledgeItemIds: links,
+    knowledgeItemIds: JSON.parse(row.links_json) as unknown,
     createdAt: row.created_at,
     updatedAt: row.updated_at
-  })
+  }
 }
 
 function insertReference(

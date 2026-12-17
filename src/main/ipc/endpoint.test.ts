@@ -161,6 +161,27 @@ describe('typed IPC endpoint registration', () => {
     expect(handle).not.toHaveBeenCalled()
   })
 
+  it('does not remove a replacement handler when an old registration is disposed twice', async () => {
+    const { ipc, handlers, event } = harness()
+    const endpoint = defineIpcEndpoint({
+      channel: 'test:replacement',
+      input: z.undefined(),
+      output: z.string(),
+      session: 'none'
+    })
+    const first = createEndpointRegistrar(ipc, { developmentUrl: 'http://localhost:5173' })
+    const next = createEndpointRegistrar(ipc, { developmentUrl: 'http://localhost:5173' })
+    const release = first(endpoint, () => 'first')
+    release()
+    next(endpoint, () => 'next')
+    first.dispose()
+    release()
+    await expect(handlers.get(endpoint.channel)?.(event)).resolves.toBe('next')
+    next.dispose()
+    next.dispose()
+    expect(handlers.size).toBe(0)
+  })
+
   it('applies a registrar safe error boundary with the endpoint channel', async () => {
     const { event, handlers, ipc } = harness()
     const endpoint = defineIpcEndpoint({

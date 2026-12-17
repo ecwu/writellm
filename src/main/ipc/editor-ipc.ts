@@ -470,25 +470,7 @@ export function registerEditorIpc(options: {
       activeSections.clear()
       for (const request of pending.values()) request.reject(new Error('Editor IPC unregistered'))
       pending.clear()
-      for (const channel of [
-        IPC_CHANNELS.editorLoadSection,
-        IPC_CHANNELS.editorSetActiveSection,
-        IPC_CHANNELS.editorSaveSectionDocument,
-        IPC_CHANNELS.editorCreateImportPlan,
-        IPC_CHANNELS.editorApplyImportPlan,
-        IPC_CHANNELS.editorCancelImportPlan,
-        IPC_CHANNELS.editorExportNativeJson,
-        IPC_CHANNELS.editorExportMarkdown,
-        IPC_CHANNELS.editorUploadAsset,
-        IPC_CHANNELS.editorResolveAsset,
-        IPC_CHANNELS.editorListAssets,
-        IPC_CHANNELS.editorDeleteAsset,
-        IPC_CHANNELS.editorSubscribeFlush,
-        IPC_CHANNELS.editorUnsubscribeFlush,
-        IPC_CHANNELS.editorFinalFlushSave,
-        IPC_CHANNELS.editorFlushAck
-      ])
-        ipc.removeHandler(channel)
+      handle.dispose()
     }
   }
 }

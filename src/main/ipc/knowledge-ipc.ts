@@ -3,7 +3,6 @@ import { dialog, ipcMain, shell, type BrowserWindow, type IpcMain } from 'electr
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, readFile, stat, writeFile } from 'node:fs/promises'
 import type { Logger } from 'pino'
-import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import type { SectionRevision } from '../../shared/contracts/manuscript'
 import { knowledgeIpcEndpoints } from '../../shared/contracts/ipc-endpoints-knowledge'
 import { SUPPORTED_KNOWLEDGE_EXTENSIONS } from '../../shared/contracts/knowledge'
@@ -106,9 +105,7 @@ export function registerKnowledgeIpc(options: {
       ? await options.selectBibliographyForTest()
       : await chooseBibliography(options.getWindow())
     options.manager.assertActiveSession(parsed.projectSessionId)
-    if (path === null) {
-      return options.bibliographyConnectors.snapshot(context.manifest.projectId)
-    }
+    if (path === null) return null
     return await options.bibliographyConnectors.connect(context.manifest.projectId, path)
   })
 
@@ -166,11 +163,14 @@ export function registerKnowledgeIpc(options: {
       throw new Error('Bibliography connectors are unavailable')
     }
     try {
-      return await options.bibliographyConnectors.confirmImport({
+      const result = await options.bibliographyConnectors.confirmImport({
         projectId: context.manifest.projectId,
+        projectSessionId: parsed.projectSessionId,
         previewId: parsed.previewId,
         selections: parsed.selections
       })
+      options.manager.assertActiveSession(parsed.projectSessionId)
+      return result
     } catch (err) {
       reportIpcFailure(
         options.logger,
@@ -536,9 +536,9 @@ export function registerKnowledgeIpc(options: {
     options.manager.assertActiveSession(parsed.projectSessionId)
     if (paths.length === 0) return context.knowledgeImports.list()
     try {
-      await context.knowledgeImports.startImportPaths(paths)
+      const items = await context.knowledgeImports.startImportPaths(paths)
       options.manager.assertActiveSession(parsed.projectSessionId)
-      return context.knowledgeImports.list()
+      return items
     } catch (err) {
       reportIpcFailure(
         options.logger,
@@ -551,9 +551,9 @@ export function registerKnowledgeIpc(options: {
 
   handle(knowledgeIpcEndpoints.importDropped, async (parsed, context) => {
     try {
-      await context.knowledgeImports.startImportPaths(parsed.paths)
+      const items = await context.knowledgeImports.startImportPaths(parsed.paths)
       options.manager.assertActiveSession(parsed.projectSessionId)
-      return context.knowledgeImports.list()
+      return items
     } catch (err) {
       reportIpcFailure(
         options.logger,
@@ -806,43 +806,8 @@ export function registerKnowledgeIpc(options: {
   })
 
   return () => {
-    for (const channel of [
-      IPC_CHANNELS.knowledgeList,
-      IPC_CHANNELS.knowledgeIndexStatus,
-      IPC_CHANNELS.knowledgeCitationCoveragePage,
-      IPC_CHANNELS.knowledgeChooseAndImport,
-      IPC_CHANNELS.knowledgeImportDropped,
-      IPC_CHANNELS.knowledgeCancel,
-      IPC_CHANNELS.knowledgeDelete,
-      IPC_CHANNELS.knowledgeReveal,
-      IPC_CHANNELS.knowledgeOpenOriginal,
-      IPC_CHANNELS.knowledgeStartParse,
-      IPC_CHANNELS.knowledgeCancelParse,
-      IPC_CHANNELS.knowledgeRefreshEmbeddings,
-      IPC_CHANNELS.knowledgeCreatePdfPreview,
-      IPC_CHANNELS.knowledgeReleasePdfPreview,
-      IPC_CHANNELS.knowledgeMappingPage,
-      IPC_CHANNELS.knowledgeParsedMetadata,
-      IPC_CHANNELS.knowledgeParsedBlocks,
-      IPC_CHANNELS.knowledgeParsedMarkdown,
-      IPC_CHANNELS.knowledgeParsedAsset,
-      IPC_CHANNELS.referenceList,
-      IPC_CHANNELS.referenceSearch,
-      IPC_CHANNELS.referenceChooseBibliography,
-      IPC_CHANNELS.referenceBibliographySnapshot,
-      IPC_CHANNELS.referenceRefreshBibliography,
-      IPC_CHANNELS.referencePrepareImport,
-      IPC_CHANNELS.referenceImportAttachmentsPage,
-      IPC_CHANNELS.referenceConfirmImport,
-      IPC_CHANNELS.referenceExportBibliography,
-      IPC_CHANNELS.referencePlanLegacyConversion,
-      IPC_CHANNELS.referenceApplyLegacyConversion,
-      IPC_CHANNELS.referenceGetSettings,
-      IPC_CHANNELS.referenceSetSettings,
-      IPC_CHANNELS.referenceChooseCustomStyle,
-      IPC_CHANNELS.referenceFormatSnapshot
-    ])
-      ipc.removeHandler(channel)
+    legacyConversionPlans.clear()
+    handle.dispose()
   }
 }
 

@@ -1,6 +1,5 @@
 import type { IpcMainInvokeEvent } from 'electron'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import pino from 'pino'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -9,7 +8,7 @@ import {
   legacyCitationConversionApplyResultSchema,
   type LegacyCitationConversionPlan
 } from '../../shared/contracts/references'
-import { initializeProjectDatabase } from '../project/project-database'
+import { createTestProject } from '../project/project-database.test-support'
 import { ProjectOperationRegistry } from '../project/project-operations'
 import { ManuscriptService } from '../manuscript/manuscript-service'
 import {
@@ -19,35 +18,19 @@ import {
 } from '../manuscript/editor-persistence-service'
 import { registerKnowledgeIpc, type KnowledgeIpcMain } from './knowledge-ipc'
 
-const cleanups: Array<() => Promise<void>> = []
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks()
-  for (const cleanup of cleanups.splice(0)) await cleanup()
 })
 
 async function fixture(faults: EditorPersistenceFaults = {}) {
-  const projectRoot = await mkdtemp(join(tmpdir(), 'writellm-legacy-conversion-'))
-  await mkdir(join(projectRoot, '.writellm'), { recursive: true })
   const log = Object.assign(pino({ level: 'silent' }), {
     info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn()
   })
-  const manifest = {
-    format: 'writellm-project' as const,
-    formatVersion: 1 as const,
-    projectId: crypto.randomUUID(),
-    createdAt: '2026-10-14T00:00:00.000Z'
-  }
-  const database = await initializeProjectDatabase({
-    projectRoot,
-    manifest,
-    applicationVersion: 'test',
+  const { projectRoot, manifest, database } = await createTestProject('legacy-conversion', {
+    createdAt: '2026-10-14T00:00:00.000Z',
     log
-  })
-  cleanups.push(async () => {
-    database.close()
-    await rm(projectRoot, { recursive: true, force: true })
   })
   const manuscript = new ManuscriptService({ database, projectId: manifest.projectId, log })
   const editorPersistence = new EditorPersistenceService({

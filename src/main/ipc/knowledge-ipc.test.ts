@@ -2,12 +2,14 @@ import type { IpcMainInvokeEvent } from 'electron'
 import pino from 'pino'
 import { describe, expect, it, vi } from 'vitest'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
+import { knowledgeIpcEndpoints } from '../../shared/contracts/ipc-endpoints-knowledge'
 import type {
   ParsedKnowledgeBlockPage,
   ParsedKnowledgeMarkdown,
   ParsedKnowledgeMetadata
 } from '../../shared/contracts/knowledge'
 import { registerKnowledgeIpc, type KnowledgeIpcMain } from './knowledge-ipc'
+import { registerSearchIpc } from './search-ipc'
 
 const projectSessionId = '11111111-1111-4111-8111-111111111111'
 const knowledgeItemId = '22222222-2222-4222-8222-222222222222'
@@ -63,7 +65,9 @@ function harness() {
   const handlers = new Map<string, (...args: never[]) => unknown>()
   const ipc: KnowledgeIpcMain = {
     handle: (channel, handler) => handlers.set(channel, handler as never),
-    removeHandler: vi.fn()
+    removeHandler: (channel) => {
+      handlers.delete(channel)
+    }
   }
   const mineruWorkflow = {
     start: vi.fn(async () => undefined),
@@ -197,7 +201,7 @@ function harness() {
     },
     knowledgeImports: {
       list: vi.fn(() => []),
-      importPaths: vi.fn(),
+      startImportPaths: vi.fn(async () => []),
       cancel: vi.fn(),
       delete: vi.fn(),
       originalRelativePath: vi.fn()
@@ -212,18 +216,22 @@ function harness() {
     assertActiveSession: vi.fn(assertSession),
     assertMutationSession: vi.fn(assertSession)
   }
-  registerKnowledgeIpc({
+  const unregister = registerKnowledgeIpc({
     manager: manager as never,
     getWindow: () => null,
     logger: pino({ level: 'silent' }),
     developmentUrl: 'http://localhost:5173',
     ipc,
+    selectBibliographyForTest: async () => null,
+    selectFilesForTest: async () => ['fixture.pdf'],
     bibliographyConnectors: bibliographyConnectors as never
   })
   const event = {
     senderFrame: { url: 'http://localhost:5173/' }
   } as unknown as IpcMainInvokeEvent
   return {
+    unregister,
+    ipc,
     handlers,
     manager,
     mineruWorkflow,
@@ -241,6 +249,37 @@ function harness() {
 }
 
 describe('knowledge IPC', () => {
+  it('can release Knowledge without removing the search handlers in the same contract table', () => {
+    const { ipc, handlers, manager, unregister } = harness()
+    const releaseSearch = registerSearchIpc({
+      ipc,
+      manager: manager as never,
+      logger: pino({ level: 'silent' })
+    })
+    expect([...handlers.keys()].sort()).toEqual(
+      Object.values(knowledgeIpcEndpoints)
+        .map(({ channel }) => channel)
+        .sort()
+    )
+    unregister()
+    expect(new Set(handlers.keys())).toEqual(
+      new Set([
+        IPC_CHANNELS.knowledgeSearch,
+        IPC_CHANNELS.knowledgeExpandCitations,
+        IPC_CHANNELS.knowledgeResolveReadableCitation
+      ])
+    )
+    releaseSearch()
+    expect(handlers.size).toBe(0)
+  })
+
+  it('does not reopen the previous bibliography when the file picker is cancelled', async () => {
+    const { invoke } = harness()
+    await expect(
+      invoke(IPC_CHANNELS.referenceChooseBibliography, { projectSessionId })
+    ).resolves.toBeNull()
+  })
+
   it('routes unified Reference prepare, attachment paging, and confirm requests', async () => {
     const { invoke, bibliographyConnectors } = harness()
     await expect(
@@ -293,7 +332,12 @@ describe('knowledge IPC', () => {
         ]
       })
     ).resolves.toMatchObject({ outcomes: [{ state: 'citation_only' }] })
-    expect(bibliographyConnectors.confirmImport).toHaveBeenCalledOnce()
+    expect(bibliographyConnectors.confirmImport).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        projectId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        projectSessionId
+      })
+    )
 
     await expect(
       invoke(IPC_CHANNELS.referencePrepareImport, {
@@ -305,6 +349,32 @@ describe('knowledge IPC', () => {
         includePdf: true
       })
     ).resolves.toMatchObject({ includePdf: false })
+  })
+
+  it('returns the batch snapshot once for picked and dropped files', async () => {
+    const { invoke, context } = harness()
+    await expect(
+      invoke(IPC_CHANNELS.knowledgeChooseAndImport, { projectSessionId })
+    ).resolves.toEqual([])
+    await expect(
+      invoke(IPC_CHANNELS.knowledgeImportDropped, { projectSessionId, paths: ['other.pdf'] })
+    ).resolves.toEqual([])
+    expect(context.knowledgeImports.startImportPaths.mock.calls).toEqual([
+      [['fixture.pdf']],
+      [['other.pdf']]
+    ])
+    expect(context.knowledgeImports.list).not.toHaveBeenCalled()
+  })
+
+  it('discards a batch snapshot if the project closes during admission', async () => {
+    const { invoke, context, revoke } = harness()
+    context.knowledgeImports.startImportPaths.mockImplementationOnce(async () => {
+      revoke()
+      return []
+    })
+    await expect(
+      invoke(IPC_CHANNELS.knowledgeImportDropped, { projectSessionId, paths: ['other.pdf'] })
+    ).rejects.toThrow('One or more dropped files could not be imported')
   })
 
   it('routes a bounded, session-authorized Reference search', async () => {

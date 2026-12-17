@@ -793,3 +793,17 @@ Record how the desktop app resolves the adapter when testing a normal launch. Th
 - The strict read policy stopped the macOS loader. The working test profile does not meet production isolation requirements.
 - See [desktop evidence](docs/audits/2026-12-12-editor-v2-desktop.md).
 
+## 2026-12-13 Knowledge and reference maintenance
+
+- Use the result of `importPathWithIdentity` for the stored file ID.
+  Deduplication removes the temporary row. Another batch can own the newest row.
+- A connector keeps its ID when the selected file changes.
+  Bind previews to the source instance, fingerprint, and project session.
+  Keep partial imports available for retry in the same session.
+- The first bibliography read can update stored titles. Wait for that read before caching the reference list.
+  If the export is missing, keep local references available.
+- Call `dispose()` on the registrar that installed each IPC handler.
+  Knowledge and Search share a contract table. A separate list missed six template and clone handlers.
+- The Zotero desktop test passed against the final source build on macOS arm64. The earlier packaged App predates the title fix.
+  For a source rerun, use matching `out/` and leave `WRITELLM_E2E_EXECUTABLE_PATH` unset.
+  With host approval for Electron and loopback access, run `node scripts/run-e2e.mjs e2e/writing-workspace.spec.ts --grep 'separates ambiguous and ready Zotero'`.

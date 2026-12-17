@@ -1,7 +1,7 @@
 # WriteLLM Current Plan
 
 Status: Release 0.2026.11.2 is public with four platform installers.
-Recorded: 2026-12-11
+Recorded: 2026-12-13
 
 This file owns current delivery state, acceptance gates, and platform gaps.
 [Architecture](architecture.md) owns current system rules. [ADRs](adrs/) own decisions.
@@ -9,6 +9,11 @@ The [tracker](implementation-todo.md) links checkpoints. The [history log](histo
 Historical authorization records do not authorize new work.
 
 ## Current state
+
+The Knowledge view now separates library queries, file details, menu actions, and Zotero review under [ADR 086](adrs/086-issue-18-engineering-quality.md).
+Main ties each import preview to the selected export and project session. Six test suites share project setup and cleanup.
+The [maintenance results](history/implementation-log.md#2026-12-13-knowledge-and-reference-maintenance) cover macOS arm64.
+The final source build passed the Zotero desktop test. Reopening shows the revised title and excludes imported references from the candidate list.
 
 The 2026-12-11 ACP conversation correction preserves authentic stage prose before native display and typed tool boundaries, including parallel typed calls and review pauses. Tool-only turns emit no fabricated model prose. A shared Renderer outcome instead derives one concise WriteLLM result from the latest durable proposal run, naming the affected section without duplicating outline/body scopes and distinguishing pending review, actual saved changes, no change, rejection, failure, conflict, undo, and supersession with the remaining action. Pi and ACP deterministic phase projections match, and reopened history retains both narrative and outcome. Final static `check:fast` passes in 3.7s; 2,687 Electron-hosted tests pass in 28.9s and all 59 packaged desktop scenarios pass in 192.8s, all with zero retries. Real OpenCode Plan-to-Write/review/apply passes in 128.4s with visible stage text, collapsed tools, an applied revision, and reopen; configured Codex prompt-only review/apply passes in 12.2s without claiming MCP execution. The final macOS arm64 App passes signature policy and 32,622-entry inventory in 20.7s with renderer `index-Z25J1Zj9.js`. [Correction evidence](history/implementation-log.md#2026-12-11-acp-conversation-narrative-and-outcome-correction) records the red-to-green proof, screenshots, artifact paths, and limits. No installers, commits, non-macOS runtime acceptance, or Claude Code/Antigravity invocation were produced.
 

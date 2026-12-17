@@ -620,7 +620,9 @@ export class ProjectManager {
     return this.#context
   }
 
-  activeReferenceLibrary(projectId: string): ReferenceLibraryService | null {
+  activeBibliographyProject(
+    projectId: string
+  ): Pick<ProjectContext, 'projectSessionId' | 'references' | 'knowledgeImports'> | null {
     if (
       this.#state !== 'open' ||
       this.#context === null ||
@@ -628,18 +630,8 @@ export class ProjectManager {
     ) {
       return null
     }
-    return this.#context.references
-  }
-
-  activeKnowledgeImports(projectId: string): KnowledgeImportService | null {
-    if (
-      this.#state !== 'open' ||
-      this.#context === null ||
-      this.#context.manifest.projectId !== projectId
-    ) {
-      return null
-    }
-    return this.#context.knowledgeImports
+    const { projectSessionId, references, knowledgeImports } = this.#context
+    return { projectSessionId, references, knowledgeImports }
   }
 
   assertMutationSession(projectSessionId: string): ProjectContext {

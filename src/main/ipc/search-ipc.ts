@@ -1,7 +1,6 @@
 import { reportIpcFailure } from '../observability/ipc-context'
 import { ipcMain, type IpcMain } from 'electron'
 import type { Logger } from 'pino'
-import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import { knowledgeIpcEndpoints } from '../../shared/contracts/ipc-endpoints-knowledge'
 import type { ProjectManager } from '../project/project-manager'
 import { runCancellableProjectRequest } from '../project/project-operations'
@@ -107,9 +106,5 @@ export function registerSearchIpc(options: {
       throw new Error('Readable citation could not be resolved', { cause: err })
     }
   })
-  return () => {
-    ipc.removeHandler(IPC_CHANNELS.knowledgeSearch)
-    ipc.removeHandler(IPC_CHANNELS.knowledgeExpandCitations)
-    ipc.removeHandler(IPC_CHANNELS.knowledgeResolveReadableCitation)
-  }
+  return handle.dispose
 }

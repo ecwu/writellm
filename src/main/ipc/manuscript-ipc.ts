@@ -454,36 +454,6 @@ export function registerManuscriptIpc(options: {
     return commentService(input.projectSessionId, context).delegate(input)
   })
 
-  const channels = [
-    IPC_CHANNELS.manuscriptGetWorkspace,
-    IPC_CHANNELS.manuscriptGetReferences,
-    IPC_CHANNELS.manuscriptGetPreview,
-    IPC_CHANNELS.manuscriptGetPublicationPreview,
-    IPC_CHANNELS.manuscriptUpdateBrief,
-    IPC_CHANNELS.manuscriptCreateSection,
-    IPC_CHANNELS.manuscriptUpdateSection,
-    IPC_CHANNELS.manuscriptMoveSection,
-    IPC_CHANNELS.manuscriptDeleteSection,
-    IPC_CHANNELS.manuscriptSearch,
-    IPC_CHANNELS.manuscriptSearchRevalidate,
-    IPC_CHANNELS.manuscriptReplacementPlan,
-    IPC_CHANNELS.manuscriptReplacementPage,
-    IPC_CHANNELS.manuscriptReplacementDismiss,
-    IPC_CHANNELS.manuscriptReplacementApply,
-    IPC_CHANNELS.manuscriptReplacementUndo,
-    IPC_CHANNELS.manuscriptReplacementSubscribe,
-    IPC_CHANNELS.manuscriptReplacementUnsubscribe,
-    IPC_CHANNELS.manuscriptCommentsList,
-    IPC_CHANNELS.manuscriptCommentsRead,
-    IPC_CHANNELS.manuscriptCommentsCreate,
-    IPC_CHANNELS.manuscriptCommentsReply,
-    IPC_CHANNELS.manuscriptCommentsEdit,
-    IPC_CHANNELS.manuscriptCommentsResolve,
-    IPC_CHANNELS.manuscriptCommentsReopen,
-    IPC_CHANNELS.manuscriptCommentsDelete,
-    IPC_CHANNELS.manuscriptCommentsReanchor,
-    IPC_CHANNELS.manuscriptCommentsDelegate
-  ] as const
   return {
     revokeSession(projectSessionId) {
       replacementServices.get(projectSessionId)?.revoke()
@@ -496,7 +466,7 @@ export function registerManuscriptIpc(options: {
       replacementServices.clear()
       commentServices.clear()
       replacementSubscribers.clear()
-      for (const channel of channels) ipc.removeHandler(channel)
+      handle.dispose()
     }
   }
 }

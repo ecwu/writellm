@@ -1,114 +1,111 @@
 import { randomUUID } from 'node:crypto'
-import { constants, watch, type FSWatcher } from 'node:fs'
-import { lstat, open, realpath, stat } from 'node:fs/promises'
-import { basename, dirname, extname, isAbsolute, resolve } from 'node:path'
+import { dirname } from 'node:path'
 import type { Logger } from 'pino'
 import {
-  BIBLIOGRAPHY_ATTACHMENT_PAGE_SIZE,
-  BIBLIOGRAPHY_SOURCE_MAX_BYTES,
-  bibliographyImportAttachmentsPageSchema,
   bibliographyImportPlanSchema,
   type BibliographyConnector,
+  type BibliographyConfirmImportResult,
   type BibliographyConfirmImportSelection,
   type BibliographyImportOutcome,
   type BibliographyImportAttachmentsPage,
   type BibliographyImportPlan,
   type BibliographySnapshot
 } from '../../shared/contracts/references'
-import type { KnowledgeImportService } from '../knowledge/knowledge-import-service'
+import type { KnowledgeItem } from '../../shared/contracts/knowledge'
+import type { ProjectContext } from '../project/project-context'
+import { betterBibtexAttachmentPaths, BibliographyAttachments } from './bibliography-attachments'
 import type {
   BibliographyConnectorAuthority,
   BibliographyConnectorRepository
 } from '../app-db/repositories/bibliography-connectors'
-import { parseReferenceSource, type ParsedReferenceSource } from './reference-import-parser'
+import { parseReferenceSource, type ParsedReferenceSourceItem } from './reference-import-parser'
+import { BibliographySource, inspectSelectedSource, readStableSource } from './bibliography-source'
 import type { ReferenceLibraryService } from './reference-library-service'
 
 type ConnectorLog = Pick<Logger, 'info' | 'warn' | 'error'>
-const MAX_SELECTED_ATTACHMENT_BYTES = 1024 * 1024 * 1024
+const PREVIEW_LIFETIME_MS = 10 * 60_000
 
-interface ActiveSnapshot {
-  readonly parsed: ParsedReferenceSource
-  readonly snapshot: BibliographySnapshot
+type BibliographyProject = Pick<
+  ProjectContext,
+  'projectSessionId' | 'references' | 'knowledgeImports'
+>
+
+interface ImportSession {
+  projectId: string
+  projectSessionId: string
 }
 
-interface PrivateImportPlan {
-  readonly projectId: string
-  readonly projectSessionId: string
+interface PrivateImportPlan extends ImportSession {
+  readonly source: BibliographySource
   readonly connectorId: string
   readonly candidateIds: ReadonlySet<string>
   readonly sourceFingerprint: string
   readonly expiresAt: number
-  readonly attachments: Map<
-    string,
-    { candidateId: string; upstreamKey: string; path: string; byteSize: number }
-  >
-  readonly attachmentSources: Map<
-    string,
-    { upstreamKey: string; baseDirectory: string; rawPaths: readonly string[] }
-  >
-  readonly attachmentCursors: Map<
-    string,
-    {
-      candidateId: string
-      offset: number
-      page?: BibliographyImportAttachmentsPage
-      pagePromise?: Promise<BibliographyImportAttachmentsPage>
-    }
-  >
+  readonly timer: ReturnType<typeof setTimeout>
+  readonly attachments: BibliographyAttachments
 }
 
 export class BibliographyConnectorService {
   readonly #repository: BibliographyConnectorRepository
   readonly #log: ConnectorLog
-  readonly #resolveLibrary: (projectId: string) => ReferenceLibraryService | null
-  readonly #resolveKnowledgeImports: (projectId: string) => KnowledgeImportService | null
+  readonly #resolveProject: (projectId: string) => BibliographyProject | null
   readonly #resolveAttachmentPaths: (citationKey: string) => Promise<string[]>
-  readonly #snapshots = new Map<string, ActiveSnapshot>()
-  readonly #watchers = new Map<string, FSWatcher>()
-  readonly #watchedPaths = new Map<string, string>()
-  readonly #debounceTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  readonly #sources = new Map<string, BibliographySource>()
   readonly #importPlans = new Map<string, PrivateImportPlan>()
 
   constructor(options: {
     repository: BibliographyConnectorRepository
     log: ConnectorLog
-    resolveLibrary: (projectId: string) => ReferenceLibraryService | null
-    resolveKnowledgeImports: (projectId: string) => KnowledgeImportService | null
+    resolveProject: (projectId: string) => BibliographyProject | null
     resolveAttachmentPaths?: (citationKey: string) => Promise<string[]>
   }) {
     this.#repository = options.repository
     this.#log = options.log
-    this.#resolveLibrary = options.resolveLibrary
-    this.#resolveKnowledgeImports = options.resolveKnowledgeImports
+    this.#resolveProject = options.resolveProject
     this.#resolveAttachmentPaths = options.resolveAttachmentPaths ?? betterBibtexAttachmentPaths
   }
 
+  #activeProject(projectId: string, projectSessionId?: string): BibliographyProject {
+    const project = this.#resolveProject(projectId)
+    if (
+      project === null ||
+      (projectSessionId !== undefined && project.projectSessionId !== projectSessionId)
+    ) {
+      throw new Error('Bibliography project is not active')
+    }
+    return project
+  }
+
   async connect(projectId: string, selectedPath: string): Promise<BibliographySnapshot> {
+    const { projectSessionId } = this.#activeProject(projectId)
     const inspected = await inspectSelectedSource(selectedPath)
+    this.#activeProject(projectId, projectSessionId)
     const connector = this.#repository.connect({
       projectId,
       sourcePath: inspected.path,
       sourceFormat: inspected.format
     })
-    this.#replaceWatcher(connector.connectorId, inspected.path)
     return this.refresh(connector.connectorId, projectId)
   }
 
-  snapshot(projectId: string): BibliographySnapshot | null {
+  async snapshot(projectId: string): Promise<BibliographySnapshot | null> {
     const connector = this.#repository.findForProject(projectId)
     if (connector === null) return null
-    this.#replaceWatcher(connector.connectorId, connector.sourcePath)
-    const active = this.#snapshots.get(connector.connectorId)
-    return active === undefined
-      ? null
-      : { ...active.snapshot, connector: publicConnector(connector) }
+    const { projectSessionId } = this.#activeProject(projectId)
+    const source = this.#sources.get(connector.connectorId)
+    if (
+      source?.active === undefined ||
+      source.projectSessionId !== projectSessionId ||
+      source.path !== connector.sourcePath
+    ) {
+      return this.refresh(connector.connectorId, projectId)
+    }
+    return { ...source.active.snapshot, connector: publicConnector(connector) }
   }
 
   async refreshForProject(projectId: string): Promise<BibliographySnapshot | null> {
     const connector = this.#repository.findForProject(projectId)
-    if (connector === null) return null
-    this.#replaceWatcher(connector.connectorId, connector.sourcePath)
-    return this.refresh(connector.connectorId, projectId)
+    return connector === null ? null : this.refresh(connector.connectorId, projectId)
   }
 
   async refresh(connectorId: string, projectId: string): Promise<BibliographySnapshot> {
@@ -116,11 +113,16 @@ export class BibliographyConnectorService {
     if (connector === null || connector.projectId !== projectId) {
       throw new Error('Bibliography connector is unavailable for this project')
     }
-    const library = this.#resolveLibrary(projectId)
-    if (library === null) throw new Error('Bibliography project is not active')
+    const { projectSessionId, references: library } = this.#activeProject(projectId)
+    let watched: BibliographySource | undefined
     const startedAt = Date.now()
     try {
+      watched = this.#watchSource(connector, projectSessionId)
       const source = await readStableSource(connector.sourcePath)
+      this.#activeProject(projectId, projectSessionId)
+      if (this.#sources.get(connectorId) !== watched) {
+        throw new Error('Bibliography source changed during refresh')
+      }
       const parsed = parseReferenceSource(source, connector.sourceFormat)
       const readyConnector = this.#repository.recordSuccess(connectorId, parsed.sourceFingerprint)
       const snapshot = library.synchronizeSnapshot({
@@ -128,7 +130,7 @@ export class BibliographyConnectorService {
         source: parsed,
         sourceFormat: connector.sourceFormat
       })
-      this.#snapshots.set(connectorId, { parsed, snapshot })
+      watched.publish(parsed, snapshot)
       this.#log.info(
         {
           event: 'reference.connector_refresh.completed',
@@ -143,7 +145,6 @@ export class BibliographyConnectorService {
       return snapshot
     } catch (err) {
       const errorCode = connectorErrorCode(err)
-      this.#repository.recordFailure(connectorId, errorCode)
       this.#log.error(
         {
           event: 'reference.connector_refresh.failed',
@@ -155,27 +156,45 @@ export class BibliographyConnectorService {
         },
         'Bibliography connector refresh failed; retaining last-known-good snapshot'
       )
+      if (
+        this.#resolveProject(projectId)?.projectSessionId === projectSessionId &&
+        this.#sources.get(connectorId) === watched
+      ) {
+        this.#repository.recordFailure(connectorId, errorCode)
+      }
       throw new Error('Bibliography connector could not be refreshed', { cause: err })
     }
   }
 
-  async prepareImport(options: {
-    projectId: string
-    projectSessionId: string
-    connectorId: string
-    candidateIds: ReadonlySet<string>
-    includePdf: boolean
-  }): Promise<BibliographyImportPlan> {
+  async prepareImport(
+    options: ImportSession & {
+      connectorId: string
+      candidateIds: ReadonlySet<string>
+      includePdf: boolean
+    }
+  ): Promise<BibliographyImportPlan> {
     const connector = this.#repository.find(options.connectorId)
-    const active = this.#snapshots.get(options.connectorId)
-    const library = this.#resolveLibrary(options.projectId)
+    const source = this.#sources.get(options.connectorId)
+    const active = source?.active
+    this.#activeProject(options.projectId, options.projectSessionId)
     if (
       connector === null ||
       connector.projectId !== options.projectId ||
-      active === undefined ||
-      library === null
+      source === undefined ||
+      source.projectSessionId !== options.projectSessionId ||
+      active === undefined
     ) {
       throw new Error('Bibliography snapshot is unavailable or stale')
+    }
+    const assertCurrent = (): BibliographyProject => {
+      const current = this.#activeProject(options.projectId, options.projectSessionId)
+      if (
+        this.#sources.get(options.connectorId) !== source ||
+        source.active?.parsed.sourceFingerprint !== active.parsed.sourceFingerprint
+      ) {
+        throw new Error('Bibliography snapshot changed. Review the import again.')
+      }
+      return current
     }
     const selected = active.parsed.items.filter((item) =>
       options.candidateIds.has(item.fingerprint)
@@ -183,24 +202,17 @@ export class BibliographyConnectorService {
     if (selected.length !== options.candidateIds.size) {
       throw new Error('One or more bibliography candidates are stale')
     }
-    const previewId = randomUUID()
-    const expiresAt = Date.now() + 10 * 60_000
-    const privatePreview: PrivateImportPlan = {
-      projectId: options.projectId,
-      projectSessionId: options.projectSessionId,
-      connectorId: options.connectorId,
-      candidateIds: options.candidateIds,
-      sourceFingerprint: active.parsed.sourceFingerprint,
-      expiresAt,
-      attachments: new Map(),
-      attachmentSources: new Map(),
-      attachmentCursors: new Map()
-    }
+    const attachments = new BibliographyAttachments(
+      dirname(connector.sourcePath),
+      options.connectorId,
+      this.#log
+    )
     const candidates = new Map(
       active.snapshot.candidates.map((candidate) => [candidate.candidateId, candidate])
     )
     const items: BibliographyImportPlan['items'] = []
     for (const item of selected) {
+      assertCurrent()
       const candidate = candidates.get(item.fingerprint)
       if (candidate === undefined || candidate.alreadyImportedReferenceId !== null) {
         throw new Error('Bibliography candidate is already imported or unavailable')
@@ -221,13 +233,9 @@ export class BibliographyConnectorService {
           )
           rawPaths = []
         }
+        assertCurrent()
       }
-      privatePreview.attachmentSources.set(item.fingerprint, {
-        upstreamKey: item.upstreamKey,
-        baseDirectory: dirname(connector.sourcePath),
-        rawPaths
-      })
-      const firstPage = await this.#readAttachmentPage(privatePreview, item.fingerprint, 0)
+      const firstPage = await attachments.firstPage(item.fingerprint, rawPaths)
       const publicAttachments = firstPage.attachments
       items.push({
         ...candidate,
@@ -240,388 +248,330 @@ export class BibliographyConnectorService {
         nextAttachmentCursor: firstPage.nextAttachmentCursor
       })
     }
-    const publicPreview = bibliographyImportPlanSchema.parse({
+    const { references } = assertCurrent()
+    const previewId = randomUUID()
+    const expiresAt = Date.now() + PREVIEW_LIFETIME_MS
+    const plan = bibliographyImportPlanSchema.parse({
       previewId,
       includePdf: options.includePdf,
       items,
-      eligibleTargets: library.eligibleImportTargets(),
+      eligibleTargets: references.eligibleImportTargets(),
       expiresAt: new Date(expiresAt).toISOString()
     })
-    this.#importPlans.set(previewId, privatePreview)
-    return publicPreview
+    this.#importPlans.set(previewId, {
+      projectId: options.projectId,
+      projectSessionId: options.projectSessionId,
+      connectorId: options.connectorId,
+      source,
+      candidateIds: new Set(options.candidateIds),
+      sourceFingerprint: active.parsed.sourceFingerprint,
+      expiresAt,
+      attachments,
+      timer: setTimeout(() => this.#importPlans.delete(previewId), PREVIEW_LIFETIME_MS).unref()
+    })
+    return plan
   }
 
-  async importAttachmentsPage(options: {
-    projectId: string
-    projectSessionId: string
-    previewId: string
-    candidateId: string
-    cursor: string
-  }): Promise<BibliographyImportAttachmentsPage> {
-    const preview = this.#importPlans.get(options.previewId)
-    const cursor = preview?.attachmentCursors.get(options.cursor)
+  #preview(request: ImportSession & { previewId: string }): PrivateImportPlan | undefined {
+    const preview = this.#importPlans.get(request.previewId)
     if (
       preview === undefined ||
-      preview.projectId !== options.projectId ||
-      preview.projectSessionId !== options.projectSessionId ||
-      preview.expiresAt < Date.now() ||
-      !preview.candidateIds.has(options.candidateId) ||
-      cursor === undefined ||
-      cursor.candidateId !== options.candidateId
+      preview.projectId !== request.projectId ||
+      preview.projectSessionId !== request.projectSessionId ||
+      preview.expiresAt <= Date.now()
     ) {
+      return undefined
+    }
+    return preview
+  }
+
+  #isCurrent(preview: PrivateImportPlan): boolean {
+    return (
+      this.#sources.get(preview.connectorId) === preview.source &&
+      preview.source.active?.parsed.sourceFingerprint === preview.sourceFingerprint
+    )
+  }
+
+  #releasePreview(previewId: string): void {
+    clearTimeout(this.#importPlans.get(previewId)?.timer)
+    this.#importPlans.delete(previewId)
+  }
+
+  revokeSession(projectSessionId: string): void {
+    for (const [id, source] of this.#sources) {
+      if (source.projectSessionId === projectSessionId) this.#releaseSource(id)
+    }
+  }
+
+  async importAttachmentsPage(
+    options: ImportSession & {
+      previewId: string
+      candidateId: string
+      cursor: string
+    }
+  ): Promise<BibliographyImportAttachmentsPage> {
+    const preview = this.#preview(options)
+    if (preview === undefined || !this.#isCurrent(preview)) {
       throw new Error('Attachment page cursor is unavailable, expired, or invalid')
     }
-    if (cursor.page !== undefined) return cursor.page
-    cursor.pagePromise ??= this.#readAttachmentPage(preview, options.candidateId, cursor.offset)
-    cursor.page = await cursor.pagePromise
-    return cursor.page
+    this.#activeProject(options.projectId, options.projectSessionId)
+    const page = await preview.attachments.nextPage(options.candidateId, options.cursor)
+    this.#activeProject(options.projectId, options.projectSessionId)
+    if (this.#preview(options) !== preview || !this.#isCurrent(preview)) {
+      throw new Error('Attachment page cursor is unavailable, expired, or invalid')
+    }
+    return page
   }
 
-  async confirmImport(options: {
-    projectId: string
-    previewId: string
-    selections: readonly BibliographyConfirmImportSelection[]
-  }): Promise<{
-    references: ReturnType<ReferenceLibraryService['list']>
-    outcomes: BibliographyImportOutcome[]
-  }> {
-    const preview = this.#importPlans.get(options.previewId)
-    this.#importPlans.delete(options.previewId)
-    if (
-      preview === undefined ||
-      preview.projectId !== options.projectId ||
-      preview.expiresAt < Date.now()
-    ) {
+  async confirmImport(
+    options: ImportSession & {
+      previewId: string
+      selections: readonly BibliographyConfirmImportSelection[]
+    }
+  ): Promise<BibliographyConfirmImportResult> {
+    const preview = this.#preview(options)
+    if (preview === undefined)
       throw new Error('Attachment import preview is unavailable or expired')
-    }
-    const library = this.#resolveLibrary(options.projectId)
-    const imports = this.#resolveKnowledgeImports(options.projectId)
-    if (library === null || imports === null) throw new Error('Bibliography project is not active')
-    const connector = this.#repository.find(preview.connectorId)
-    const active = this.#snapshots.get(preview.connectorId)
-    if (
-      connector === null ||
-      connector.projectId !== options.projectId ||
-      active === undefined ||
-      active.parsed.sourceFingerprint !== preview.sourceFingerprint
-    ) {
-      throw new Error('Bibliography snapshot changed; review the import again')
-    }
-    if (options.selections.length !== preview.candidateIds.size) {
-      throw new Error('Every prepared Reference must be confirmed exactly once')
-    }
-    const sourceItems = new Map(
-      active.parsed.items.map((item) => [item.fingerprint, item] as const)
-    )
-    const eligibleTargets = new Set(
-      library.eligibleImportTargets().map((target) => target.referenceId)
-    )
-    const selectedAttachmentIds = new Set<string>()
-    let selectedAttachmentBytes = 0
+    const { references: library } = this.#activeProject(options.projectId, options.projectSessionId)
+    this.#releasePreview(options.previewId)
+    const remaining = new Set(preview.candidateIds)
     for (const selection of options.selections) {
-      if (!preview.candidateIds.has(selection.candidateId)) {
+      if (!remaining.delete(selection.candidateId)) {
         throw new Error('Confirmed Reference is not part of this import plan')
       }
-      if (
-        selection.targetReferenceId !== null &&
-        !eligibleTargets.has(selection.targetReferenceId)
-      ) {
+    }
+    if (remaining.size !== 0)
+      throw new Error('Every prepared Reference must be confirmed exactly once')
+    if (!this.#isCurrent(preview))
+      throw new Error('Bibliography snapshot changed. Review the import again.')
+    await preview.attachments.validateSelections(options.selections)
+    this.#activeProject(options.projectId, options.projectSessionId)
+    const connector = this.#repository.find(preview.connectorId)
+    const active = preview.source.active
+    if (
+      connector === null ||
+      connector.projectId !== preview.projectId ||
+      active === undefined ||
+      !this.#isCurrent(preview)
+    ) {
+      throw new Error('Bibliography snapshot changed. Review the import again.')
+    }
+    const targets = new Set(library.eligibleImportTargets().map((target) => target.referenceId))
+    for (const { targetReferenceId } of options.selections) {
+      if (targetReferenceId !== null && !targets.has(targetReferenceId)) {
         throw new Error('Selected Reference target is no longer eligible')
       }
-      for (const attachmentId of [
-        selection.primaryAttachmentId,
-        ...selection.supplementAttachmentIds
-      ]) {
-        if (attachmentId === null) continue
-        const attachment = preview.attachments.get(attachmentId)
-        if (
-          attachment === undefined ||
-          attachment.candidateId !== selection.candidateId ||
-          selectedAttachmentIds.has(attachmentId)
-        ) {
-          throw new Error('Attachment selection is stale or belongs to another Reference')
-        }
-        selectedAttachmentIds.add(attachmentId)
-        const inspected = await inspectPdfAttachment(attachment.path)
-        selectedAttachmentBytes += inspected.byteSize
-        if (selectedAttachmentBytes > MAX_SELECTED_ATTACHMENT_BYTES) {
-          throw new Error('Selected PDF attachments exceed the 1 GiB import capacity')
-        }
-      }
     }
-
+    const sourceItems = new Map(active.parsed.items.map((item) => [item.fingerprint, item]))
     const outcomes: BibliographyImportOutcome[] = []
     for (const selection of options.selections) {
-      const sourceItem = sourceItems.get(selection.candidateId)
-      if (sourceItem === undefined) {
-        outcomes.push(failedOutcome(selection.candidateId, 'candidate_stale'))
-        continue
-      }
-      let primaryKnowledgeId: string | null = null
-      let attachmentError: BibliographyImportOutcome['errorCode'] = null
-      if (selection.primaryAttachmentId !== null) {
-        const primary = preview.attachments.get(selection.primaryAttachmentId)
-        if (primary === undefined) {
-          outcomes.push(failedOutcome(selection.candidateId, 'attachment_unavailable'))
-          continue
-        }
-        try {
-          await inspectPdfAttachment(primary.path)
-          const knowledge = await imports.importPathWithIdentity(primary.path, {
-            ensureIncompleteReference: false
-          })
-          const owner = library.referenceIdForKnowledge(knowledge.knowledgeItemId)
-          if (owner !== null && owner !== selection.targetReferenceId) {
-            outcomes.push(failedOutcome(selection.candidateId, 'pdf_already_linked'))
-            continue
-          }
-          primaryKnowledgeId = knowledge.knowledgeItemId
-        } catch (err) {
-          this.#log.error(
-            {
-              event: 'reference.import.primary_pdf_failed',
-              err,
-              connectorId: preview.connectorId,
-              candidateId: selection.candidateId
-            },
-            'Primary bibliography PDF import failed'
-          )
-          attachmentError = 'attachment_unavailable'
-        }
-      }
-
-      let referenceId: string
-      try {
-        referenceId = library.materializeCandidate({
-          connectorId: preview.connectorId,
-          sourceFormat: connector.sourceFormat,
-          sourceItem,
-          targetReferenceId: selection.targetReferenceId
-        })
-      } catch (err) {
-        this.#log.error(
-          {
-            event: 'reference.import.metadata_failed',
-            err,
-            connectorId: preview.connectorId,
-            candidateId: selection.candidateId,
-            targetReferenceId: selection.targetReferenceId
-          },
-          'Bibliography Reference materialization failed'
-        )
-        if (
-          primaryKnowledgeId !== null &&
-          library.referenceIdForKnowledge(primaryKnowledgeId) === null
-        ) {
-          const knowledge = imports
-            .list()
-            .find((item) => item.knowledgeItemId === primaryKnowledgeId)
-          if (knowledge !== undefined) {
-            try {
-              library.ensureIncompleteForKnowledge(knowledge)
-            } catch (recoveryErr) {
-              this.#log.error(
-                {
-                  event: 'reference.import.incomplete_recovery_failed',
-                  err: recoveryErr,
-                  connectorId: preview.connectorId,
-                  candidateId: selection.candidateId,
-                  knowledgeItemId: primaryKnowledgeId
-                },
-                'Failed to recover an incomplete Reference after metadata import failure'
-              )
-            }
-          }
-        }
-        outcomes.push(failedOutcome(selection.candidateId, 'target_unavailable'))
-        continue
-      }
-
-      const importedKnowledgeItemIds: string[] = []
-      if (primaryKnowledgeId !== null) {
-        const linked = library.attachKnowledgeFailClosed(referenceId, primaryKnowledgeId, 'primary')
-        if (linked.state === 'conflict') {
-          outcomes.push(failedOutcome(selection.candidateId, 'pdf_already_linked'))
-          continue
-        }
-        importedKnowledgeItemIds.push(primaryKnowledgeId)
-      }
-      for (const attachmentId of selection.supplementAttachmentIds) {
-        const supplement = preview.attachments.get(attachmentId)
-        if (supplement === undefined) continue
-        let supplementKnowledgeId: string | null = null
-        try {
-          await inspectPdfAttachment(supplement.path)
-          const knowledge = await imports.importPathWithIdentity(supplement.path, {
-            ensureIncompleteReference: false
-          })
-          supplementKnowledgeId = knowledge.knowledgeItemId
-          const linked = library.attachKnowledgeFailClosed(
-            referenceId,
-            knowledge.knowledgeItemId,
-            'supplement'
-          )
-          if (linked.state === 'conflict') {
-            attachmentError = 'pdf_already_linked'
-            continue
-          }
-          importedKnowledgeItemIds.push(knowledge.knowledgeItemId)
-        } catch (err) {
-          this.#log.error(
-            {
-              event: 'reference.import.supplement_pdf_failed',
-              err,
-              connectorId: preview.connectorId,
-              candidateId: selection.candidateId
-            },
-            'Supplemental bibliography PDF import failed'
-          )
-          if (
-            supplementKnowledgeId !== null &&
-            library.referenceIdForKnowledge(supplementKnowledgeId) === null
-          ) {
-            const knowledge = imports
-              .list()
-              .find((item) => item.knowledgeItemId === supplementKnowledgeId)
-            if (knowledge !== undefined) {
-              try {
-                library.ensureIncompleteForKnowledge(knowledge)
-              } catch (recoveryErr) {
-                this.#log.error(
-                  {
-                    event: 'reference.import.supplement_recovery_failed',
-                    err: recoveryErr,
-                    connectorId: preview.connectorId,
-                    candidateId: selection.candidateId,
-                    knowledgeItemId: supplementKnowledgeId
-                  },
-                  'Failed to recover an incomplete Reference for a supplemental PDF'
-                )
-              }
-            }
-          }
-          attachmentError = 'attachment_unavailable'
-        }
-      }
-      outcomes.push({
-        candidateId: selection.candidateId,
-        referenceId,
-        state:
-          attachmentError !== null
-            ? 'partial'
-            : importedKnowledgeItemIds.length > 0
-              ? 'complete'
-              : 'citation_only',
-        errorCode: attachmentError,
-        importedKnowledgeItemIds
-      })
+      const item = sourceItems.get(selection.candidateId)
+      outcomes.push(
+        item === undefined
+          ? failedOutcome(selection.candidateId, 'candidate_stale')
+          : await this.#importCandidate(preview, selection, item, connector.sourceFormat)
+      )
     }
+    this.#activeProject(options.projectId, options.projectSessionId)
+    preview.source.recordImport(preview.sourceFingerprint, outcomes)
     return { references: library.list(), outcomes }
   }
 
-  async #readAttachmentPage(
+  async #importCandidate(
     preview: PrivateImportPlan,
-    candidateId: string,
-    startOffset: number
-  ): Promise<BibliographyImportAttachmentsPage> {
-    const source = preview.attachmentSources.get(candidateId)
-    if (source === undefined) throw new Error('Attachment source is unavailable')
-    const attachments: BibliographyImportAttachmentsPage['attachments'] = []
-    let offset = startOffset
-    while (
-      offset < source.rawPaths.length &&
-      attachments.length < BIBLIOGRAPHY_ATTACHMENT_PAGE_SIZE
-    ) {
-      const rawPath = source.rawPaths[offset]
-      offset += 1
-      if (rawPath === undefined || rawPath.length === 0 || rawPath.length > 32_768) continue
+    selection: BibliographyConfirmImportSelection,
+    sourceItem: ParsedReferenceSourceItem,
+    sourceFormat: BibliographyConnector['sourceFormat']
+  ): Promise<BibliographyImportOutcome> {
+    const { candidateId, targetReferenceId, primaryAttachmentId } = selection
+    const { projectId, projectSessionId, connectorId } = preview
+    const { references: library } = this.#activeProject(projectId, projectSessionId)
+    if (!this.#isCurrent(preview)) return failedOutcome(candidateId, 'candidate_stale')
+    let primary: KnowledgeItem | undefined
+    if (primaryAttachmentId !== null) {
       try {
-        const candidatePath = isAbsolute(rawPath) ? rawPath : resolve(source.baseDirectory, rawPath)
-        const inspected = await inspectPdfAttachment(candidatePath)
-        const attachmentId = randomUUID()
-        preview.attachments.set(attachmentId, {
-          candidateId,
-          upstreamKey: source.upstreamKey,
-          path: inspected.path,
-          byteSize: inspected.byteSize
-        })
-        attachments.push({
-          attachmentId,
-          candidateId,
-          fileName: basename(inspected.path),
-          byteSize: inspected.byteSize
-        })
+        primary = await this.#importAttachment(preview, candidateId, primaryAttachmentId)
       } catch (err) {
-        this.#log.warn(
-          {
-            event: 'reference.attachment_candidate.rejected',
-            err,
-            connectorId: preview.connectorId,
-            candidateId
-          },
-          'Untrusted bibliography attachment candidate was rejected'
+        this.#log.error(
+          { event: 'reference.import.primary_pdf_failed', err, connectorId, candidateId },
+          'Primary bibliography PDF import failed'
         )
       }
+      this.#activeProject(projectId, projectSessionId)
+      if (!this.#isCurrent(preview)) {
+        if (primary !== undefined) this.#recoverUnlinked(library, primary, connectorId, candidateId)
+        return failedOutcome(candidateId, 'candidate_stale')
+      }
+      if (primary !== undefined) {
+        const owner = library.referenceIdForKnowledge(primary.knowledgeItemId)
+        if (
+          owner !== null &&
+          owner !==
+            (targetReferenceId ??
+              library.referenceIdForBinding(connectorId, sourceItem.upstreamKey))
+        ) {
+          return failedOutcome(candidateId, 'pdf_already_linked')
+        }
+      }
     }
-    let nextAttachmentCursor: string | null = null
-    if (offset < source.rawPaths.length) {
-      nextAttachmentCursor = randomUUID()
-      preview.attachmentCursors.set(nextAttachmentCursor, { candidateId, offset })
+
+    let referenceId: string
+    try {
+      referenceId = library.materializeCandidate({
+        connectorId,
+        sourceFormat,
+        sourceItem,
+        targetReferenceId
+      })
+    } catch (err) {
+      this.#log.error(
+        {
+          event: 'reference.import.metadata_failed',
+          err,
+          connectorId,
+          candidateId,
+          targetReferenceId
+        },
+        'Bibliography Reference materialization failed'
+      )
+      if (primary !== undefined) this.#recoverUnlinked(library, primary, connectorId, candidateId)
+      return failedOutcome(candidateId, 'target_unavailable')
     }
-    return bibliographyImportAttachmentsPageSchema.parse({
-      attachments,
-      nextAttachmentCursor
-    })
+
+    const imported = new Set<string>()
+    if (primary !== undefined) {
+      const linked = library.attachKnowledgeFailClosed(
+        referenceId,
+        primary.knowledgeItemId,
+        'primary'
+      )
+      if (linked.state === 'conflict') return failedOutcome(candidateId, 'pdf_already_linked')
+      imported.add(primary.knowledgeItemId)
+    }
+
+    // A failed primary cannot authorize promotion or demotion of an existing attachment.
+    if (primary === undefined && primaryAttachmentId !== null) {
+      return {
+        candidateId,
+        referenceId,
+        state: 'partial',
+        errorCode: 'attachment_unavailable',
+        importedKnowledgeItemIds: []
+      }
+    }
+    let errorCode: BibliographyImportOutcome['errorCode'] = null
+    for (const id of selection.supplementAttachmentIds) {
+      let supplement: KnowledgeItem | undefined
+      try {
+        supplement = await this.#importAttachment(preview, candidateId, id)
+        this.#activeProject(projectId, projectSessionId)
+        if (!this.#isCurrent(preview)) {
+          this.#recoverUnlinked(library, supplement, connectorId, candidateId)
+          errorCode = 'candidate_stale'
+          break
+        }
+        if (imported.has(supplement.knowledgeItemId)) continue
+        const linked = library.attachKnowledgeFailClosed(
+          referenceId,
+          supplement.knowledgeItemId,
+          'supplement'
+        )
+        if (linked.state === 'conflict') errorCode = 'pdf_already_linked'
+        else imported.add(supplement.knowledgeItemId)
+      } catch (err) {
+        this.#log.error(
+          { event: 'reference.import.supplement_pdf_failed', err, connectorId, candidateId },
+          'Supplemental bibliography PDF import failed'
+        )
+        this.#activeProject(projectId, projectSessionId)
+        if (supplement !== undefined)
+          this.#recoverUnlinked(library, supplement, connectorId, candidateId)
+        errorCode = 'attachment_unavailable'
+      }
+    }
+    return {
+      candidateId,
+      referenceId,
+      state: errorCode !== null ? 'partial' : imported.size > 0 ? 'complete' : 'citation_only',
+      errorCode,
+      importedKnowledgeItemIds: [...imported]
+    }
+  }
+
+  async #importAttachment(
+    preview: PrivateImportPlan,
+    candidateId: string,
+    attachmentId: string
+  ): Promise<KnowledgeItem> {
+    const path = await preview.attachments.verifiedPath(candidateId, attachmentId)
+    const { knowledgeImports } = this.#activeProject(preview.projectId, preview.projectSessionId)
+    if (!this.#isCurrent(preview)) throw new Error('Bibliography snapshot changed during import')
+    return knowledgeImports.importPathWithIdentity(path, { ensureIncompleteReference: false })
+  }
+
+  #recoverUnlinked(
+    library: ReferenceLibraryService,
+    item: KnowledgeItem,
+    connectorId: string,
+    candidateId: string
+  ): void {
+    try {
+      library.ensureIncompleteForKnowledge(item)
+    } catch (err) {
+      this.#log.error(
+        {
+          event: 'reference.import.incomplete_recovery_failed',
+          err,
+          connectorId,
+          candidateId,
+          knowledgeItemId: item.knowledgeItemId
+        },
+        'Failed to recover an incomplete Reference for an imported PDF'
+      )
+    }
   }
 
   close(): void {
-    for (const watcher of this.#watchers.values()) watcher.close()
-    for (const timer of this.#debounceTimers.values()) clearTimeout(timer)
-    this.#watchers.clear()
-    this.#watchedPaths.clear()
-    this.#debounceTimers.clear()
-    this.#snapshots.clear()
-    this.#importPlans.clear()
+    for (const id of this.#sources.keys()) this.#releaseSource(id)
   }
 
-  #replaceWatcher(connectorId: string, sourcePath: string): void {
-    if (this.#watchedPaths.get(connectorId) === sourcePath) return
-    this.#watchers.get(connectorId)?.close()
-    this.#watchers.delete(connectorId)
-    this.#watchedPaths.delete(connectorId)
-    const expectedName = basename(sourcePath)
-    const watcher = watch(dirname(sourcePath), { persistent: false }, (event, filename) => {
-      if (!shouldRefreshBibliographyWatch(event, filename, expectedName)) return
-      const previous = this.#debounceTimers.get(connectorId)
-      if (previous !== undefined) clearTimeout(previous)
-      this.#debounceTimers.set(
-        connectorId,
-        setTimeout(() => {
-          this.#debounceTimers.delete(connectorId)
-          const connector = this.#repository.find(connectorId)
-          if (connector === null) return
-          // error-handling: allow owner=bibliography-watch reason=background-refresh
-          void this.refresh(connectorId, connector.projectId).catch(() => undefined)
-        }, 300)
-      )
-    })
-    watcher.on('error', (err) => {
-      this.#log.error(
-        { event: 'reference.connector_watch.failed', err, connectorId },
-        'Bibliography connector watcher failed'
-      )
-    })
-    this.#watchers.set(connectorId, watcher)
-    this.#watchedPaths.set(connectorId, sourcePath)
+  #releaseSource(connectorId: string): void {
+    const source = this.#sources.get(connectorId)
+    if (source === undefined) return
+    this.#sources.delete(connectorId)
+    source.close()
+    for (const [id, preview] of this.#importPlans) {
+      if (preview.source === source) this.#releasePreview(id)
+    }
   }
-}
 
-export function shouldRefreshBibliographyWatch(
-  event: string,
-  filename: string | Buffer | null,
-  expectedName: string
-): boolean {
-  return (event === 'change' || event === 'rename') && filename?.toString() === expectedName
+  #watchSource(
+    connector: BibliographyConnectorAuthority,
+    projectSessionId: string
+  ): BibliographySource {
+    const { connectorId, sourcePath, projectId } = connector
+    const previous = this.#sources.get(connectorId)
+    if (previous?.path === sourcePath && previous.projectSessionId === projectSessionId)
+      return previous
+    // A project reuses the connector ID even when a new export has different relative PDF paths.
+    this.#releaseSource(connectorId)
+    const source = new BibliographySource(
+      sourcePath,
+      projectSessionId,
+      connectorId,
+      this.#log,
+      async () => {
+        if (
+          this.#sources.get(connectorId) === source &&
+          this.#resolveProject(projectId)?.projectSessionId === projectSessionId
+        ) {
+          await this.refresh(connectorId, projectId)
+        }
+      }
+    )
+    this.#sources.set(connectorId, source)
+    return source
+  }
 }
 
 function failedOutcome(
@@ -634,139 +584,6 @@ function failedOutcome(
     state: 'failed',
     errorCode,
     importedKnowledgeItemIds: []
-  }
-}
-
-export async function betterBibtexAttachmentPaths(citationKey: string): Promise<string[]> {
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 5_000)
-  try {
-    const response = await fetch('http://127.0.0.1:23119/better-bibtex/json-rpc', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: randomUUID(),
-        method: 'item.attachments',
-        params: [citationKey, '*']
-      }),
-      signal: controller.signal
-    })
-    if (!response.ok) throw new Error(`Better BibTeX RPC returned ${response.status}`)
-    const payload = JSON.parse(await readBoundedResponseText(response, 4 * 1024 * 1024)) as {
-      result?: unknown
-      error?: unknown
-    }
-    if (payload.error !== undefined) throw new Error('Better BibTeX RPC returned an error')
-    if (!Array.isArray(payload.result)) return []
-    return payload.result.flatMap((value) => {
-      if (typeof value === 'string') {
-        return value.length > 0 && value.length <= 32_768 ? [value] : []
-      }
-      if (value === null || typeof value !== 'object') return []
-      const record = value as Record<string, unknown>
-      const path = record.path ?? record.localPath
-      return typeof path === 'string' && path.length > 0 && path.length <= 32_768 ? [path] : []
-    })
-  } finally {
-    clearTimeout(timeout)
-  }
-}
-
-async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
-  const declaredLength = Number(response.headers.get('content-length'))
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    throw new Error('Better BibTeX RPC response exceeds the 4 MiB limit')
-  }
-  if (response.body === null) return ''
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    total += value.byteLength
-    if (total > maxBytes) {
-      await reader.cancel()
-      throw new Error('Better BibTeX RPC response exceeds the 4 MiB limit')
-    }
-    chunks.push(value)
-  }
-  const bytes = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return new TextDecoder().decode(bytes)
-}
-
-async function inspectPdfAttachment(path: string): Promise<{ path: string; byteSize: number }> {
-  const entry = await lstat(path)
-  if (entry.isSymbolicLink() || !entry.isFile()) {
-    throw new Error('Attachment must be a regular non-symbolic-link file')
-  }
-  if (entry.size <= 0 || entry.size > 200 * 1024 * 1024) {
-    throw new Error('Attachment size is outside the allowed range')
-  }
-  if (extname(path).toLocaleLowerCase() !== '.pdf') {
-    throw new Error('Only PDF bibliography attachments are supported')
-  }
-  const canonicalPath = await realpath(path)
-  const handle = await open(canonicalPath, constants.O_RDONLY | constants.O_NOFOLLOW)
-  try {
-    const header = Buffer.alloc(5)
-    await handle.read(header, 0, 5, 0)
-    if (header.toString('ascii') !== '%PDF-') throw new Error('Attachment is not a PDF file')
-  } finally {
-    await handle.close()
-  }
-  return { path: canonicalPath, byteSize: entry.size }
-}
-
-export async function inspectSelectedSource(selectedPath: string): Promise<{
-  path: string
-  format: 'better-csl-json' | 'bibtex'
-}> {
-  if (!isAbsolute(selectedPath)) throw new Error('Bibliography source must be an absolute path')
-  const selectedStat = await lstat(selectedPath)
-  if (selectedStat.isSymbolicLink() || !selectedStat.isFile()) {
-    throw new Error('Bibliography source must be a regular non-symbolic-link file')
-  }
-  if (selectedStat.size <= 0 || selectedStat.size > BIBLIOGRAPHY_SOURCE_MAX_BYTES) {
-    throw new Error('Bibliography source size is outside the allowed range')
-  }
-  const canonicalPath = await realpath(selectedPath)
-  const extension = extname(selectedPath).toLocaleLowerCase()
-  const format = extension === '.json' ? 'better-csl-json' : extension === '.bib' ? 'bibtex' : null
-  if (format === null) throw new Error('Bibliography source extension is unsupported')
-  return { path: canonicalPath, format }
-}
-
-export async function readStableSource(sourcePath: string): Promise<string> {
-  const first = await stat(sourcePath)
-  await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 75))
-  const second = await stat(sourcePath)
-  if (first.size !== second.size || first.mtimeMs !== second.mtimeMs) {
-    throw new Error('Bibliography source is still changing')
-  }
-  if (second.size <= 0 || second.size > BIBLIOGRAPHY_SOURCE_MAX_BYTES) {
-    throw new Error('Bibliography source size is outside the allowed range')
-  }
-  const handle = await open(sourcePath, constants.O_RDONLY | constants.O_NOFOLLOW)
-  try {
-    const before = await handle.stat()
-    if (!before.isFile() || before.size !== second.size) {
-      throw new Error('Bibliography source identity changed before reading')
-    }
-    const source = await handle.readFile('utf8')
-    const after = await handle.stat()
-    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) {
-      throw new Error('Bibliography source changed while reading')
-    }
-    return source
-  } finally {
-    await handle.close()
   }
 }
 

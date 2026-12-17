@@ -119,7 +119,7 @@ export function createCitationKey(options: {
   item: CslItem
   upstreamKey: string
   fingerprint: string
-  reservedKeys?: ReadonlySet<string>
+  reservedKeys?: Pick<ReadonlySet<string>, 'has'>
 }): string {
   const reserved = options.reservedKeys ?? new Set<string>()
   const declaredKey = (options.item['citation-key'] ?? options.upstreamKey).trim()
