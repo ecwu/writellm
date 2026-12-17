@@ -5,7 +5,7 @@ import { ProviderLogo } from '@/components/provider-logo'
 import { Button } from '@/components/ui/button'
 import {
   Command,
-  CommandEmpty,
+  CommandEmptyOption,
   CommandGroup,
   CommandInput,
   CommandItem,
@@ -73,7 +73,7 @@ export function AgentModelPickerPanel({
       <Command className='min-w-0 flex-1 rounded-none'>
         <CommandInput placeholder='Search models…' aria-label='Search models' />
         <CommandList className='max-h-none flex-1'>
-          <CommandEmpty>No available models.</CommandEmpty>
+          <CommandEmptyOption>No available models.</CommandEmptyOption>
           {visiblePresets.map((preset) => (
             <CommandGroup
               key={preset.presetId}

@@ -16,6 +16,7 @@ import {
 } from '../../../../shared/contracts/agent'
 import { agentToolCallPayloadSchema } from '../../../../shared/contracts/agent-tools'
 import type { InstalledSkill } from '../../../../shared/contracts/skills'
+import type { AcpAvailableCommand } from '../../../../shared/contracts/acp-progress'
 import type { WritingTaskView } from '../../../../shared/contracts/writing-task'
 import { parseLeadingSkillMentions } from '../../../../shared/skill-mentions'
 import type {
@@ -35,12 +36,15 @@ export interface AgentPanelSelection {
 
 export type ComposerCommand = {
   id: string
-  group: 'Context' | 'Conversation'
+  group: 'Context' | 'Conversation' | 'Harness'
   label: string
   description: string
   disabled: boolean
   selected: boolean
-  action: { kind: 'scope'; value: 'auto' | AgentStartScope } | { kind: 'compact' }
+  action:
+    | { kind: 'scope'; value: 'auto' | AgentStartScope }
+    | { kind: 'compact' }
+    | { kind: 'acp'; command: string }
 }
 
 export interface SkillMentionCandidate {
@@ -101,10 +105,11 @@ export function buildSlashCommands(input: {
   sectionAvailable: boolean
   scopePreference: 'auto' | AgentStartScope
   canCompact: boolean
+  nativeCommands?: readonly AcpAvailableCommand[]
 }): ComposerCommand[] {
-  return [
-    ...buildComposerCommands(input),
-    {
+  const commands = [...buildComposerCommands(input)]
+  if (input.nativeCommands === undefined) {
+    commands.push({
       id: 'compact',
       group: 'Conversation',
       label: 'Compact conversation',
@@ -112,8 +117,21 @@ export function buildSlashCommands(input: {
       disabled: !input.canCompact,
       selected: false,
       action: { kind: 'compact' }
-    }
-  ]
+    })
+    return commands
+  }
+  for (const command of input.nativeCommands) {
+    commands.push({
+      id: `acp-${command.name}`,
+      group: 'Harness',
+      label: `/${command.name}`,
+      description: command.description,
+      disabled: false,
+      selected: false,
+      action: { kind: 'acp', command: command.name }
+    })
+  }
+  return commands
 }
 
 export function slashCommandQuery(prompt: string): string | null {

@@ -14,14 +14,7 @@ export function AgentModelRecovery(props: {
   onSelect(selection: AgentModelSelection): void | Promise<void>
   onOpenSettings(): void
 }): React.JSX.Element {
-  if (props.presets.length === 0) {
-    return (
-      <Button variant='outline' className='w-full' onClick={props.onOpenSettings}>
-        <Settings2 data-icon='inline-start' /> Set up an Agent model
-      </Button>
-    )
-  }
-
+  const empty = props.presets.length === 0
   return (
     <div className='grid gap-2' data-testid='agent-model-recovery'>
       <p className='text-sm text-muted-foreground'>
@@ -36,15 +29,22 @@ export function AgentModelRecovery(props: {
           disabled={props.disabled}
           onSelect={props.onSelect}
         />
-        <Button
-          variant='ghost'
-          size='icon-sm'
-          aria-label='Open Agent model settings'
-          onClick={props.onOpenSettings}
-        >
-          <Settings2 />
-        </Button>
+        {empty ? null : (
+          <Button
+            variant='ghost'
+            size='icon-sm'
+            aria-label='Open Agent model settings'
+            onClick={props.onOpenSettings}
+          >
+            <Settings2 />
+          </Button>
+        )}
       </div>
+      {empty ? (
+        <Button variant='outline' className='w-full' onClick={props.onOpenSettings}>
+          <Settings2 data-icon='inline-start' /> Set up an Agent model
+        </Button>
+      ) : null}
     </div>
   )
 }

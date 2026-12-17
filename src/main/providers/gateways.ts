@@ -27,6 +27,8 @@ import type {
 import type { AgentToolRequest, AgentToolResponse } from '../../shared/contracts/agent-tools'
 import type { ProviderConfig } from '../../shared/contracts/providers'
 import type { AgentThinkingLevel } from '../../shared/contracts/providers'
+import type { AcpAgentId, AcpModelSelection } from '../../shared/contracts/acp-harness'
+import type { AgentQuickActionId } from '../../shared/contracts/agent-quick-actions'
 
 type WithoutRequestId<T> = T extends unknown ? Omit<T, 'requestId'> : never
 
@@ -88,6 +90,17 @@ export interface AgentSessionRunInput {
   thinkingLevel?: AgentThinkingLevel
   runtimeModel?: AgentRuntimeModel
   temperature?: number
+  /** Main-only ACP delegation. This property is never serialized to the Pi worker. */
+  acp?: {
+    agent: AcpAgentId
+    /** Immutable native model and optional effort snapshot for this run. */
+    model: AcpModelSelection
+    sessionId?: string
+    contextCapabilityId?: string
+    quickAction?: { action: AgentQuickActionId; selectedText: string }
+    onSessionId?: (sessionId: string | null) => void
+    runtime: AgentSessionRuntime
+  }
 }
 
 export interface AgentSessionRunHandle {

@@ -725,6 +725,59 @@ The owner closes issue 20 after delivery and real-device use. Remaining real-sam
 Do not reopen the issue or create follow-up issues solely for these former gates. Record actual defects separately when observed.
 Keep untested behavior distinct from passing evidence.
 
+## Local Codex ACP verification
+
+The Codex transport test used codex-acp 2.13.0 from a temporary package prefix under the repository cache.
+The test command added that prefix to PATH for one invocation. The desktop app does not inherit that change.
+Record how the desktop app resolves the adapter when testing a normal launch. The adapter used its bundled Codex dependency.
+
+## 2026-12-08 ACP/Pi parity implementation
+
+- The reviewed ACP schema is `schema-v1.36.1`; MCP-over-ACP remains an RFD. OpenCode is 2.4.5 and
+  the configured Codex adapter is codex-acp 2.13.0 with bundled Codex 0.172.0.
+- Source-based live stdio tests require a development build first. `bundledAcpMcpHelperPath` uses the
+  colocated `out/main/acp-mcp-stdio.js` in production and the same output under the repository in
+  source tests. Package inventory explicitly requires this helper.
+- OpenCode completes stdio MCP initialize, typed `tools/call`, and Main continuation. Codex completes
+  MCP initialize but its permission request has empty raw-input and metadata identity fields, so
+  WriteLLM denies it before tool execution. Do not add a blanket permission grant.
+- ACP working directories are stable per conversation under Electron temp storage, never the project
+  root. They prevent accidental project discovery but are not an OS sandbox; deliberate out-of-root
+  harness access remains an upstream security limit.
+- Embedded context uses only the exact projection fields. Strip `AcpContextDelivery.deliver().bytes`
+  before calling `buildAcpPromptContent`; its strict projection parser rejects that metadata.
+- Model-dependent effort options are selected after the model. Buffered setup config/mode updates are
+  not replayed as live drift, while later `config_option_update` changes still fail closed.
+- Native progress uses `acp_progress`, not typed tool evidence or provider usage. Migration 0053 must
+  preserve all original views, triggers, indexes, and dependent tables during the event-table rebuild.
+- Follow-up is consumed through Main before the next native prompt. Steer uses cooperative ACP cancel
+  and resume; only that flow preserves the native session. Stop, project close, failure, and review
+  still clear it.
+- ACP elicitation is form-only. URL elicitation and secret collection are not advertised. A declined
+  form completes the pending clarification before translating the outcome; it is not a tool failure.
+
+## 2026-12-08 OpenCode interaction and usage correction
+
+- OpenCode Write must never fall back to the built-in `plan` mode. `catalog.ts` maps each run's
+  snapshotted interaction mode to `writellm-plan` or `writellm-write`; `index.ts` injects the matching
+  fixed profile and `turn.ts` verifies its advertised current value before every prompt, including
+  resumed sessions and after model changes. `acp.turn.mode_verified` is safe evidence with no prompt
+  or native session ID.
+- `opencode-profile.ts` uses exact typed-tool allow rules and explicit native deny rules. Built-in
+  Plan permits native shell/read/web actions, so it is not a containment substitute. User plugins
+  and MCP processes remain trusted code, not an OS sandbox. WriteLLM does not set session permissions.
+- Direct `writellm_ask_user` arguments must bound display headers before `agentToolRequestSchema`
+  runs. Keep full question bodies/options and the shared twelve-character validation contract.
+- The live scenario uses the visible multi-step questionnaire input, then Next/Answer. An initial
+  `updateSection` is not a new section; use Request changes and require `createSection`. Approval may
+  return `refresh_required`; review and apply the matching pending replacement rather than expecting
+  the superseded ID to apply. Only runs with native usage show the context indicator; later runs with
+  no usage must not inherit an older run's cost.
+- Final evidence: 217 focused tests, `check:fast`, a 143.3s source scenario, four packaged scenarios
+  in 131.5s, and a 78.0s macOS arm64 package with DMG/ZIP. Reports and synthetic result/screenshot are
+  under `.cache/verification/`. No complete suite, non-macOS runtime, commits, Claude Code, or
+  Antigravity invocation was performed.
+
 ## 2026-12-12 Editor V2 rendering research
 
 - Tectonic 0.17.0 failed with an empty offline cache and no explicit bundle. A local ZIP with SHA256SUM worked offline.
@@ -739,3 +792,4 @@ Keep untested behavior distinct from passing evidence.
 - Use fresh output directories. A size limit left a partial SyncTeX file. Resolve multiple page candidates against the text layer.
 - The strict read policy stopped the macOS loader. The working test profile does not meet production isolation requirements.
 - See [desktop evidence](docs/audits/2026-12-12-editor-v2-desktop.md).
+

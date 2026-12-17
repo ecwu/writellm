@@ -330,12 +330,9 @@ test(
       await sectionEditor(page).click()
       await page.keyboard.press('ControlOrMeta+z')
       // BlockNote may add its trailing empty paragraph as a separate history event on blur.
-      if (
-        await sectionEditor(page)
-          .innerText()
-          .then((text) => text.includes('Independent second chapter'))
-      )
+      if ((await sectionEditor(page).textContent())?.includes('Independent second chapter')) {
         await page.keyboard.press('ControlOrMeta+z')
+      }
       await expect(sectionEditor(page)).not.toContainText('Independent second chapter')
       await page.keyboard.press('ControlOrMeta+Shift+z')
       await expect(sectionEditor(page)).toContainText('Independent second chapter')

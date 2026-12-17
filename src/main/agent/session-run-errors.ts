@@ -227,6 +227,13 @@ export function toolErrorResponse(
   })
 }
 
+export class AgentUserQuestionDeclinedError extends Error {
+  constructor() {
+    super('The user declined to answer the clarification')
+    this.name = 'AgentUserQuestionDeclinedError'
+  }
+}
+
 export function clarificationHistoryMessage(result: AskUserResult): string {
   return `The user supplied these clarification answers. Treat them as user decisions for the requested task:\n${JSON.stringify(result.answers)}`
 }

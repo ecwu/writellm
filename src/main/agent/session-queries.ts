@@ -22,6 +22,7 @@ import {
 import { readRunError } from './session-event-utils'
 import { deriveAgentWorkflowState } from '../../shared/agent-workflow-state'
 import { AGENT_EVENT_SCHEMA_VERSION } from '../../shared/contracts/agent'
+import { acpModelSelectionSchema, harnessSelectionSchema } from '../../shared/contracts/acp-harness'
 import { readForkMetadata } from './conversation-fork'
 import { messageEditState } from './message-replacement'
 import type { AgentRunCoordinator } from './session-run-coordinator'
@@ -71,7 +72,7 @@ export class AgentSessionQueries {
             `SELECT agent_session_id, title, event_schema_version,
                     status, approval_mode, interaction_mode, provider_preset_id, selected_model_id,
                     thinking_level, image_source_id, image_model_id,
-                    created_at, updated_at, archived_at,
+                    harness_type, harness_agent, created_at, updated_at, archived_at,
                     EXISTS (
                       SELECT 1 FROM agent_runs
                        WHERE agent_runs.agent_session_id = agent_sessions.agent_session_id
@@ -104,6 +105,8 @@ export class AgentSessionQueries {
           thinking_level: AgentThinkingLevel
           image_source_id: string | null
           image_model_id: string | null
+          harness_type: 'pi' | 'acp'
+          harness_agent: 'opencode' | 'codex' | 'claude-code' | 'antigravity' | null
           has_running_run: 0 | 1
           has_generating_proposal: 0 | 1
           has_pending_proposal: 0 | 1
@@ -133,6 +136,10 @@ export class AgentSessionQueries {
             running: row.has_running_run === 1,
             generating: row.has_generating_proposal === 1,
             awaitingReview: row.has_pending_proposal === 1
+          }),
+          harness: harnessSelectionSchema.parse({
+            type: row.harness_type,
+            ...(row.harness_type === 'acp' ? { agent: row.harness_agent } : {})
           }),
           modelSelection:
             row.provider_preset_id === null || row.selected_model_id === null
@@ -286,6 +293,7 @@ export class AgentSessionQueries {
             `SELECT run.agent_run_id, run.agent_session_id, run.status, run.provider_id, run.model_id,
                     run.provider_preset_id, run.provider_label, run.model_label, run.api_id,
                     run.approval_mode, run.interaction_mode, run.thinking_level, run.model_limits_json,
+                    run.harness_type, run.harness_agent, run.acp_model_snapshot_json,
                     run.editor_context_json, run.error_json, run.skill_snapshot_json,
                     run.writing_task_id, run.writing_task_step_id,
                     skill_route.model_request_id AS skill_route_model_request_id,
@@ -318,6 +326,9 @@ export class AgentSessionQueries {
           interaction_mode: AgentInteractionMode
           thinking_level: AgentThinkingLevel
           model_limits_json: string
+          harness_type: 'pi' | 'acp'
+          harness_agent: 'opencode' | 'codex' | 'claude-code' | 'antigravity' | null
+          acp_model_snapshot_json: string | null
           editor_context_json: string
           error_json: string | null
           skill_snapshot_json: string
@@ -367,6 +378,14 @@ export class AgentSessionQueries {
           approvalMode: row.approval_mode,
           interactionMode: row.interaction_mode,
           thinkingLevel: row.thinking_level,
+          harness: harnessSelectionSchema.parse({
+            type: row.harness_type,
+            ...(row.harness_type === 'acp' ? { agent: row.harness_agent } : {})
+          }),
+          acpModel:
+            row.acp_model_snapshot_json === null
+              ? null
+              : acpModelSelectionSchema.parse(JSON.parse(row.acp_model_snapshot_json)),
           modelLimits: JSON.parse(row.model_limits_json),
           editorContext: JSON.parse(row.editor_context_json),
           skillSnapshot: JSON.parse(row.skill_snapshot_json),

@@ -51,17 +51,21 @@ import { Spinner } from '@/components/ui/spinner'
 import { useTheme } from '@/theme-provider'
 import { AgentMarkdown } from './agent-markdown'
 import {
+  agentApplicationOutcomeText,
   agentTerminalDetail,
   agentTerminalLabel,
   agentTimelineScrollAnchorIndex,
   formatAgentDuration,
+  type AgentApplicationOutcome,
   type AgentPreflightFailure,
   type AgentActivityStatus,
   type AgentCitationDisplay,
   type AgentTimelineItem,
   type AgentToolPresentation,
+  type AgentNativeToolPresentation,
   type AgentPresentation
 } from './agent-view-model'
+import { AcpProgressItem } from './agent-acp-progress'
 import { AgentDisclosure, AgentDisclosureProvider } from './agent-disclosure'
 import { ProposalPresentation } from './proposal-presentation'
 import { blockOperationDisplays, deliveryLabel } from './agent-panel-logic'
@@ -133,6 +137,14 @@ export function EventTimeline(props: {
                   )}
                 </MessageScrollerItem>
               ))}
+              {props.presentation.applicationOutcome === null ? null : (
+                <MessageScrollerItem messageId='agent-application-outcome'>
+                  <ApplicationOutcomeMessage
+                    outcome={props.presentation.applicationOutcome}
+                    sectionTitles={props.sectionTitles}
+                  />
+                </MessageScrollerItem>
+              )}
             </MessageScrollerContent>
           </MessageScrollerViewport>
           <MessageScrollerButton />
@@ -280,6 +292,12 @@ function TimelineItem(props: {
   }
   if (item.type === 'question') return <QuestionHistoryMessage item={item} />
   if (item.type === 'activity') return <ActivityGroup item={item} />
+  if (item.type === 'notice' && item.kind === 'harness') {
+    return <AcpProgressItem item={{ event: item.event, payload: item.payload }} />
+  }
+  if (item.type === 'compaction' && item.state === 'harness') {
+    return <AcpProgressItem item={{ event: item.event, payload: item.payload }} />
+  }
   if (item.type === 'notice' && item.kind === 'preflight') {
     return <PreflightFailureMessage failure={item.failure} disclosureId={item.id} />
   }
@@ -475,6 +493,39 @@ export function PreflightFailureMessage(props: {
   )
 }
 
+export function ApplicationOutcomeMessage(props: {
+  outcome: AgentApplicationOutcome
+  sectionTitles: Readonly<Record<string, string>>
+}): React.JSX.Element {
+  const { outcome } = props
+  const text = agentApplicationOutcomeText(outcome, props.sectionTitles)
+  return (
+    <Marker
+      role='status'
+      data-testid='agent-application-outcome'
+      data-outcome={outcome.kind}
+      className='items-start'
+    >
+      <MarkerIcon className='mt-0.5'>{applicationOutcomeIcon(outcome.kind)}</MarkerIcon>
+      <MarkerContent className='flex min-w-0 flex-col gap-1'>
+        <span className='min-w-0 wrap-anywhere text-foreground'>{text.message}</span>
+        {text.remainingAction === null ? null : (
+          <span className='text-xs text-muted-foreground'>{text.remainingAction}</span>
+        )}
+      </MarkerContent>
+    </Marker>
+  )
+}
+
+function applicationOutcomeIcon(kind: AgentApplicationOutcome['kind']): React.JSX.Element {
+  if (kind === 'applied' || kind === 'no_change') return <Check className='text-success' />
+  if (kind === 'undone') return <Undo2 />
+  if (kind === 'rejected') return <X />
+  if (kind === 'failed' || kind === 'conflict') return <AlertCircle className='text-destructive' />
+  if (kind === 'generating') return <Spinner />
+  return <Clock3 className='text-muted-foreground' />
+}
+
 function QuestionHistoryMessage(props: {
   item: Extract<AgentTimelineItem, { type: 'question' }>
 }): React.JSX.Element {
@@ -582,7 +633,7 @@ function compactionTriggerLabel(
   return 'context limit'
 }
 
-function ActivityGroup(props: {
+export function ActivityGroup(props: {
   item: Extract<AgentTimelineItem, { type: 'activity' }>
 }): React.JSX.Element {
   const { item } = props
@@ -601,7 +652,8 @@ function ActivityGroup(props: {
           <MarkerContent className='min-w-0'>
             <span className='block truncate text-foreground'>{item.summary}</span>
             <span className='block text-xs text-muted-foreground tabular-nums'>
-              {item.tools.length} {item.tools.length === 1 ? 'action' : 'actions'} ·{' '}
+              {item.tools.length + item.nativeTools.length}{' '}
+              {item.tools.length + item.nativeTools.length === 1 ? 'action' : 'actions'} ·{' '}
               {activityStatusLabel(item.status)} · {formatAgentDuration(durationMs)}
             </span>
             {item.failedCount > 0 ? (
@@ -609,7 +661,7 @@ function ActivityGroup(props: {
                 className='mt-1'
                 variant={item.status === 'partial' ? 'warning' : 'destructive'}
               >
-                {item.failedCount} of {item.tools.length} failed
+                {item.failedCount} of {item.tools.length + item.nativeTools.length} failed
               </Badge>
             ) : null}
           </MarkerContent>
@@ -621,6 +673,9 @@ function ActivityGroup(props: {
           <div className='flex min-w-0 flex-col gap-2'>
             {item.tools.map((tool) => (
               <AgentActivityStep key={tool.eventId} tool={tool} />
+            ))}
+            {item.nativeTools.map((tool) => (
+              <AgentNativeActivityStep key={tool.eventId} tool={tool} />
             ))}
           </div>
           {item.failedCount > 0 ? (
@@ -651,6 +706,46 @@ function AgentActivityStep(props: { tool: AgentToolPresentation }): React.JSX.El
       ) : null}
       {props.tool.citations.length > 0 ? (
         <CitationAttachments citations={props.tool.citations} />
+      ) : null}
+    </div>
+  )
+}
+
+function AgentNativeActivityStep(props: { tool: AgentNativeToolPresentation }): React.JSX.Element {
+  const { tool } = props
+  const status =
+    tool.status === 'failed'
+      ? 'error'
+      : tool.status === 'cancelled'
+        ? 'stopped'
+        : tool.status === 'completed'
+          ? 'complete'
+          : 'running'
+  const proposalTool =
+    tool.typedToolName?.startsWith('submit_') === true ||
+    tool.typedToolName?.startsWith('propose_') === true ||
+    tool.typedToolName === 'generate_image'
+  return (
+    <div className='flex min-w-0 flex-col gap-1'>
+      <Marker data-testid={`agent-native-activity-step-${tool.toolCallId}`}>
+        <MarkerIcon>{activityIcon(status)}</MarkerIcon>
+        <MarkerContent className='flex min-w-0 flex-1 items-center justify-between gap-3'>
+          <span className='min-w-0 truncate text-foreground'>{tool.label}</span>
+          <span className='shrink-0 whitespace-nowrap text-xs'>
+            {tool.statusLabel} · {formatAgentDuration(tool.durationMs)}
+          </span>
+        </MarkerContent>
+      </Marker>
+      {tool.typedToolName !== null && tool.status === 'failed' ? (
+        <p className='text-xs text-destructive'>
+          No matching WriteLLM tool result was recorded. Open Details for the bounded harness
+          diagnostic.
+        </p>
+      ) : null}
+      {proposalTool ? (
+        <p className='text-xs text-muted-foreground'>
+          No matching WriteLLM proposal was recorded; this harness report is not an applied change.
+        </p>
       ) : null}
     </div>
   )

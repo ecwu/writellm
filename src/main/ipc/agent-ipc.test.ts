@@ -13,6 +13,110 @@ type ListedProposal = Pick<
 >
 
 describe('Agent session IPC', () => {
+  it('selects one harness through the authorized session boundary', async () => {
+    const value = harness()
+    const updated = {
+      ...value.sessions.listSessions()[0],
+      harness: { type: 'acp', agent: 'opencode' } as const
+    }
+    value.sessions.setHarness.mockReturnValue(updated)
+    await expect(
+      value.invoke(IPC_CHANNELS.agentSetHarness, {
+        projectSessionId,
+        agentSessionId,
+        harness: { type: 'acp', agent: 'opencode' }
+      })
+    ).resolves.toMatchObject({ harness: { type: 'acp', agent: 'opencode' } })
+    expect(value.sessions.setHarness).toHaveBeenCalledExactlyOnceWith(agentSessionId, {
+      type: 'acp',
+      agent: 'opencode'
+    })
+    await expect(
+      value.invoke(IPC_CHANNELS.agentSetHarness, {
+        projectSessionId,
+        agentSessionId,
+        harness: { type: 'acp', agent: 'unknown' }
+      })
+    ).rejects.toThrow()
+    await expect(
+      value.invoke(IPC_CHANNELS.agentSetHarness, {
+        projectSessionId: '019c6a5c-8d34-7a8e-a602-3d37a52dc999',
+        agentSessionId,
+        harness: { type: 'pi' }
+      })
+    ).rejects.toThrow('stale')
+
+    value.sessions.createSession.mockReturnValue(updated)
+    await value.invoke(IPC_CHANNELS.agentCreateSession, {
+      projectSessionId,
+      harness: { type: 'acp', agent: 'opencode' }
+    })
+    expect(value.catalog.resolve).not.toHaveBeenCalled()
+    expect(value.sessions.createSession).toHaveBeenCalledWith(
+      'New conversation',
+      undefined,
+      null,
+      'off',
+      { type: 'acp', agent: 'opencode' }
+    )
+  })
+
+  it('discovers and persists native ACP models through typed authorized endpoints', async () => {
+    const value = harness()
+    const selection = {
+      method: 'config' as const,
+      model: { configId: 'model', value: 'writer-fast' },
+      effort: { configId: 'effort', value: 'high' }
+    }
+    const catalog = {
+      agent: 'opencode' as const,
+      method: 'config' as const,
+      models: [{ id: 'writer-fast', name: 'Writer Fast' }],
+      effortOptions: [{ id: 'high', name: 'High' }],
+      current: selection,
+      selection,
+      selectionStale: false
+    }
+    value.sessions.getAcpModelCatalog.mockResolvedValue(catalog)
+    value.sessions.setAcpModelSelection.mockResolvedValue({
+      ...value.sessions.listSessions()[0],
+      harness: { type: 'acp', agent: 'opencode' }
+    })
+
+    await expect(
+      value.invoke(IPC_CHANNELS.agentAcpModelCatalog, { projectSessionId, agentSessionId })
+    ).resolves.toEqual(catalog)
+    expect(value.sessions.getAcpModelCatalog).toHaveBeenCalledExactlyOnceWith(agentSessionId)
+    await expect(
+      value.invoke(IPC_CHANNELS.agentSetAcpModelSelection, {
+        projectSessionId,
+        agentSessionId,
+        selection
+      })
+    ).resolves.toMatchObject({ harness: { type: 'acp', agent: 'opencode' } })
+    expect(value.sessions.setAcpModelSelection).toHaveBeenCalledExactlyOnceWith(
+      agentSessionId,
+      selection,
+      expect.any(Function)
+    )
+    await expect(
+      value.invoke(IPC_CHANNELS.agentSetAcpModelSelection, {
+        projectSessionId,
+        agentSessionId,
+        selection: { ...selection, extra: true }
+      })
+    ).rejects.toThrow()
+    await expect(
+      value.invoke(IPC_CHANNELS.agentAcpModelCatalog, {
+        projectSessionId: '019c6a5c-8d34-7a8e-a602-3d37a52dc999',
+        agentSessionId
+      })
+    ).rejects.toThrow('stale')
+    value.registration.unregister()
+    expect(value.ipc.removeHandler).toHaveBeenCalledWith(IPC_CHANNELS.agentAcpModelCatalog)
+    expect(value.ipc.removeHandler).toHaveBeenCalledWith(IPC_CHANNELS.agentSetAcpModelSelection)
+  })
+
   it('validates fork input, sender and revoked capabilities without provider preparation', async () => {
     const value = harness()
     const input = {
@@ -548,6 +652,7 @@ describe('Agent session IPC', () => {
       })
     ).resolves.toEqual({})
     expect(value.sessions.answerUserQuestion).toHaveBeenCalledWith({
+      action: 'answer',
       projectSessionId,
       agentSessionId,
       agentRunId,
@@ -594,6 +699,7 @@ function harness() {
     approvalMode: 'manual' as const,
     interactionMode: 'write' as const,
     workflowState: 'idle' as const,
+    harness: { type: 'pi' } as const,
     modelSelection: { presetId: 'builtin:anthropic', modelId: 'claude-writer' },
     thinkingLevel: 'off' as const,
     createdAt: '2026-07-21T00:00:00.000Z',
@@ -613,6 +719,9 @@ function harness() {
       archivedAt: '2026-07-22T00:00:00.000Z'
     })),
     restoreSession: vi.fn(() => ({ ...session, status: 'active' as const, archivedAt: null })),
+    setHarness: vi.fn(),
+    getAcpModelCatalog: vi.fn(),
+    setAcpModelSelection: vi.fn(),
     setModelSelection: vi.fn(),
     setThinkingLevel: vi.fn((_sessionId: string, level: string) => ({
       ...session,
@@ -741,7 +850,7 @@ function harness() {
     setLastThinkingLevel: vi.fn(async (level: string) => level)
   }
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
-  registerAgentIpc({
+  const registration = registerAgentIpc({
     manager: manager as never,
     broker: broker as never,
     catalog: catalog as never,
@@ -764,6 +873,8 @@ function harness() {
   return {
     handlers,
     invoke,
+    registration,
+    ipc,
     sender,
     sessions,
     mutations,

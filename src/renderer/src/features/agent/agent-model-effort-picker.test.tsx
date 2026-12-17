@@ -102,4 +102,15 @@ describe('AgentModelPickerPanel', () => {
     expect(html).not.toContain('aria-label="Providers"')
     expect(html).toContain('GPT 5.6 Sol')
   })
+
+  it('keeps the empty model list valid for assistive technology', () => {
+    const html = renderToStaticMarkup(
+      <AgentModelPickerPanel presets={[]} selection={null} onModelSelect={vi.fn()} />
+    )
+
+    expect(html).toContain('role="listbox"')
+    expect(html).toContain('role="option"')
+    expect(html).toContain('aria-disabled="true"')
+    expect(html).toContain('No available models.')
+  })
 })

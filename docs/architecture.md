@@ -1,6 +1,6 @@
 # WriteLLM v2 Architecture Baseline
 
-Status: accepted implementation baseline through [ADR 090](adrs/090-document-navigation-and-dependency-boundaries.md)
+Status: accepted implementation baseline through [ADR 096](adrs/096-optional-acp-harnesses.md)
 Recorded: 2026-07-31. Current-rule consolidation: 2026-10-21.
 
 This document defines the accepted WriteLLM v2 architecture.
@@ -238,6 +238,23 @@ title and summary calls), `EmbeddingGateway`, and `RerankGateway`. The type defi
 the shared contracts and Worker gateways.
 
 Pi owns the interactive agent loop and tool-call event model. AI SDK Core can implement embedding and reranking adapters. Provider configuration and trace metadata are normalized above both libraries.
+
+[ADR 096](adrs/096-optional-acp-harnesses.md) adds an optional per-conversation ACP path beside Pi.
+Pi remains the default, including all migrated conversations, and each run snapshots one harness and
+its native model/effort selection. ACP delegation retains the shared three-run admission limit and
+the existing Main run/event, snapshot, tool authorization, and proposal-review boundaries. It creates
+no runtime subagents or extra model fan-out. Local executables are never installed implicitly,
+unsupported capabilities fail closed without Pi fallback, and only reviewed typed proposals can
+change the manuscript. Structured tools prefer ordinary stdio MCP through a bundled authenticated
+byte-forwarder; the RFD MCP-over-ACP route remains capability-gated. ACP uses isolated
+per-conversation working directories, not the project root. Native progress stays display-only,
+form elicitation reuses Main clarification, and URL elicitation, subagents, additional roots, and
+native filesystem/terminal access remain disabled. OpenCode selects a constrained WriteLLM Plan or
+Write primary profile from the current run's snapshotted interaction mode on every fresh or resumed
+turn. Both profiles deny native tools and external directories; only typed WriteLLM MCP tools and
+form questions remain available, and the advertised current profile must be verified before prompt.
+The [ACP/Pi capability matrix](audits/2026-12-08-acp-pi-capability-parity.md) records protocol sources,
+adapter versions, and residual limits.
 
 [ADR 087](adrs/087-native-sql-and-schema-contract.md) defines prepared SQL as the primary database implementation.
 Kysely remains the typed adapter where existing modules use it.
@@ -1169,6 +1186,14 @@ Decisions: ADRs 008, 013, 053, 074, and 076. Exact Pi pins live in `package.json
 Use `@earendil-works/pi-agent-core`, not the Pi coding-agent CLI. The runtime lives in the `agent-worker` utility process and uses `@earendil-works/pi-ai` for tool-capable language model streaming.
 
 Pi is a harness, not an authorization boundary. WriteLLM supplies only application-specific tools and does not expose Pi's generic file, shell, process, or network capabilities.
+
+ACP is likewise not an authorization boundary. `startAcpTurn` owns the local process, MCP
+registration, and per-turn cleanup while Main owns the working directory, prompt, and capabilities.
+ACP `tool_call` display events are informational only. Structured tools require verified MCP-over-
+ACP plus Main continuation authorization; unsupported changes fail closed. Prompt-only rewrite
+quick actions may return a draft, but Main converts it into hash-bound typed operations and sends it
+through the normal review pipeline rather than applying output. Stop and project close abort and
+revoke, late events are rejected, and interrupted native sessions are not auto-resumed.
 
 ### Agent persistence
 

@@ -89,6 +89,7 @@ export function AgentQuestionnaireDock(props: {
   busy: boolean
   onSubmit(answers: AskUserAnswer[]): Promise<void>
   onStop(): Promise<void>
+  onDecline?: () => Promise<void>
 }): React.JSX.Element {
   const items = props.pending.questions.map((question) => ({
     name: question.id,
@@ -148,7 +149,9 @@ export function AgentQuestionnaireDock(props: {
               </Badge>
               <QuestionnaireTitle className='wrap-anywhere'>{question.question}</QuestionnaireTitle>
               <QuestionnaireDescription>
-                Choose one option or type your own answer.
+                {question.options.length === 0
+                  ? 'Type your answer.'
+                  : 'Choose one option or type your own answer.'}
               </QuestionnaireDescription>
             </div>
             <QuestionnaireChoices>
@@ -172,20 +175,32 @@ export function AgentQuestionnaireDock(props: {
         ))}
         <QuestionnaireActions className='grid-cols-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]'>
           <QuestionnairePrevious disabled={props.busy} />
-          <Button
-            type='button'
-            variant='outline'
-            className='col-span-2 col-start-1 row-start-2 min-h-11 justify-self-start sm:col-span-1 sm:col-start-2 sm:row-start-1 sm:min-h-0 sm:justify-self-end'
-            disabled={props.busy}
-            onClick={() => void props.onStop()}
-          >
-            {props.busy ? (
-              <Spinner data-icon='inline-start' />
-            ) : (
-              <CircleStop data-icon='inline-start' />
+          <div className='col-span-2 col-start-1 row-start-2 flex min-h-11 items-center gap-2 justify-self-start sm:col-span-1 sm:col-start-2 sm:row-start-1 sm:min-h-0 sm:justify-self-end'>
+            {props.onDecline === undefined ? null : (
+              <Button
+                type='button'
+                variant='ghost'
+                disabled={props.busy}
+                onClick={() => void props.onDecline?.()}
+              >
+                <X data-icon='inline-start' />
+                Decline
+              </Button>
             )}
-            Stop
-          </Button>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={props.busy}
+              onClick={() => void props.onStop()}
+            >
+              {props.busy ? (
+                <Spinner data-icon='inline-start' />
+              ) : (
+                <CircleStop data-icon='inline-start' />
+              )}
+              Stop
+            </Button>
+          </div>
           <QuestionnaireNext className='col-start-2 sm:col-start-3' disabled={props.busy} />
           <QuestionnaireSubmit className='col-start-2 sm:col-start-3' disabled={props.busy}>
             {props.busy ? <Spinner data-icon='inline-start' /> : <Check data-icon='inline-start' />}
@@ -308,6 +323,7 @@ function ComposerCommandIcon(props: { command: ComposerCommand }): React.JSX.Ele
   if (props.command.selected) return <Check />
   const action = props.command.action
   if (action.kind === 'compact') return <ListCollapse />
+  if (action.kind === 'acp') return <Bot />
   if (action.value === 'selection') return <TextCursorInput />
   if (action.value === 'section') return <FilePenLine />
   if (action.value === 'project') return <FolderOpen />

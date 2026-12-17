@@ -142,6 +142,9 @@ export class AgentModelClient implements AgentModelRuntime, AgentSessionRuntime 
     }
     if (config.role !== 'agent')
       return rejectedSessionHandle(new Error('Agent provider role is required'))
+    if (input.acp !== undefined) {
+      return this.#beginAcpSessionRun(config, input, signal, onEvent, onToolRequest)
+    }
     const requestId = randomUUID()
     const request = agentRunStartSchema.parse({
       operation: 'run_start',
@@ -280,6 +283,67 @@ export class AgentModelClient implements AgentModelRuntime, AgentSessionRuntime 
         sendCommand(parsed, 'model-call authorization')
         traceRequestIds.add(parsed.modelRequestId)
       }
+    }
+  }
+
+  #beginAcpSessionRun(
+    config: ProviderConfig,
+    input: AgentSessionRunInput,
+    signal: AbortSignal,
+    onEvent: (event: AgentRuntimeEvent) => void | Promise<void>,
+    onToolRequest?: (request: AgentToolRequest, signal: AbortSignal) => Promise<AgentToolResponse>
+  ): AgentSessionRunHandle {
+    const delegation = input.acp
+    if (delegation === undefined) throw new Error('ACP delegation is required')
+    if (delegation.runtime === this || config.providerId !== `acp:${delegation.agent}`) {
+      return rejectedSessionHandle(new Error('ACP harness routing does not match the active run'))
+    }
+    const requestId = randomUUID()
+    if (this.#activeSessionRequests.size >= 3) {
+      this.log.info(
+        {
+          event: 'agent.admission.rejected',
+          projectSessionId: input.projectSessionId,
+          activeCount: this.#activeSessionRequests.size,
+          harness: 'acp'
+        },
+        'Agent and Notebook concurrency limit reached'
+      )
+      return rejectedSessionHandle(
+        new Error(
+          'Three Agent or Notebook answers are already running. Wait for one to finish or stop an answer.'
+        )
+      )
+    }
+    this.#activeSessionRequests.add(requestId)
+    let delegated: AgentSessionRunHandle
+    try {
+      delegated = delegation.runtime.beginSessionRun(
+        config,
+        '',
+        input,
+        signal,
+        onEvent,
+        onToolRequest
+      )
+    } catch (err) {
+      this.#activeSessionRequests.delete(requestId)
+      this.log.error(
+        { event: 'agent.acp.start_failed', err, requestId, agentRunId: input.agentRunId },
+        'ACP runtime could not start'
+      )
+      return rejectedSessionHandle(err instanceof Error ? err : new Error(String(err)))
+    }
+    return {
+      requestId,
+      completion: delegated.completion.finally(() => {
+        this.#activeSessionRequests.delete(requestId)
+      }),
+      steer: (command) => delegated.steer(command),
+      followUp: (command) => delegated.followUp(command),
+      queueAction: (command) => delegated.queueAction(command),
+      authorizeFollowUpConsumption: (command) => delegated.authorizeFollowUpConsumption(command),
+      authorizeModelCall: (command) => delegated.authorizeModelCall(command)
     }
   }
 

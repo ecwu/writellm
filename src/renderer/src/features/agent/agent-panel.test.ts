@@ -508,6 +508,7 @@ function session(
     approvalMode: 'manual',
     interactionMode: 'write',
     workflowState,
+    harness: { type: 'pi' },
     modelSelection: null,
     imageModelSelection: null,
     thinkingLevel: 'off',

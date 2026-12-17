@@ -12,6 +12,8 @@ import type { AgentThinkingLevel, ProviderConfig } from '../../shared/contracts/
 import type { SkillRunSnapshot } from '../../shared/contracts/skills'
 import type { AgentSessionRunHandle } from '../providers/gateways'
 import type { SkillRunState } from '../skills/skill-router'
+import type { AcpModelSelection, HarnessRunSnapshot } from '../../shared/contracts/acp-harness'
+import type { AgentQuickActionId } from '../../shared/contracts/agent-quick-actions'
 import type { AgentSkillPromptInput, WritingSnapshot } from './context'
 import type { StartedAgentRun } from './session-service'
 import type { ToolContinuationRequests } from './tool-continuation-requests'
@@ -29,6 +31,12 @@ export interface ActiveRun {
   readonly approvalMode: AgentApprovalMode
   readonly interactionMode: AgentInteractionMode
   readonly thinkingLevel: AgentThinkingLevel
+  readonly harness: HarnessRunSnapshot
+  readonly acpModel: AcpModelSelection | null
+  readonly exactEditorSelection: boolean
+  readonly quickAction?: { action: AgentQuickActionId; selectedText: string }
+  acpSessionId?: string
+  readonly acpCapabilityIds: Map<string, string>
   readonly runtimeModel: AgentRuntimeModel
   readonly modelLimits: AgentModelLimits
   readonly credential: string

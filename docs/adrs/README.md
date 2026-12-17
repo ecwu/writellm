@@ -144,6 +144,7 @@ No ADR 045 exists.
 | [093](093-configurable-image-source-instances-and-models.md) | Multiple image source instances, OpenAI-compatible endpoints, manual image models, and a per-conversation override. | Current |
 | [094](094-speech-input.md) | Draft-only speech input, source selection, bounded binary IPC, and a dedicated background-worker instance. | Amended by 095 |
 | [095](095-purpose-model-defaults.md) | Explicit model defaults by purpose, migration of prior selections, and request recovery. | Current |
+| [096](096-optional-acp-harnesses.md) | Optional per-run ACP harnesses beside Pi, with constrained interaction profiles and shared Main authorization/review. | Current |
 | [097](097-editor-v2-manuscript.md) | Editor V2 source authority, format compatibility and copy conversion. | Proposed |
 | [098](098-editor-v2-rendering.md) | Editor V2 isolated TeX compilation, preview and publication. | Proposed |
 | [099](099-editor-v2-workflow.md) | Editor V2 Agent review, PDF navigation and occasional source edits. | Proposed |

@@ -52,6 +52,9 @@ import { migration0047 } from './0047-conversation-fork'
 import { migration0048 } from './0048-agent-image-attachments'
 import { migration0049 } from './0049-agent-image-model-selection'
 import { migration0050 } from './0050-mineru-provider-binding'
+import { migration0051 } from './0051-agent-harness-selection'
+import { migration0052 } from './0052-agent-acp-model-selection'
+import { migration0053 } from './0053-agent-acp-progress'
 
 export const projectMigrations = [
   migration0001,
@@ -103,5 +106,8 @@ export const projectMigrations = [
   migration0047,
   migration0048,
   migration0049,
-  migration0050
+  migration0050,
+  migration0051,
+  migration0052,
+  migration0053
 ] as const

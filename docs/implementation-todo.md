@@ -1,7 +1,7 @@
 # WriteLLM Implementation Tracker
 
-Status: Issue 21 passed local macOS arm64 acceptance. Checkpoint 77 remains paused.
-Recorded: 2026-11-17
+Status: ACP/Pi parity and full macOS arm64 packaged acceptance pass. Checkpoint 77 remains paused.
+Recorded: 2026-12-11
 
 This file lists checkpoint status and links to detailed evidence.
 
@@ -19,6 +19,9 @@ Status markers:
 - `[!]` blocked or explicitly paused
 
 ## Active and paused work
+
+- [x] Optional ACP harnesses beside Pi under [ADR 096](adrs/096-optional-acp-harnesses.md); source, live OpenCode/Codex, and full macOS arm64 packaged acceptance pass. Stage narrative and durable proposal outcomes remain readable across collapsed tools and reopen. The [capability matrix](audits/2026-12-08-acp-pi-capability-parity.md) records scope and limits.
+  Evidence: [`history/implementation-log.md`](history/implementation-log.md#2026-12-11-acp-conversation-narrative-and-outcome-correction).
 
 - [x] Issue 21 model configuration and defaults by purpose. See [current delivery state](current-plan.md#current-state) and [ADR 095](adrs/095-purpose-model-defaults.md).
 

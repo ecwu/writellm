@@ -12,6 +12,7 @@ import {
   aggregateAgentUsage,
   agentHeaderStatusLabel,
   agentThinkingVisualState,
+  latestAcpContextSnapshot,
   latestAgentContextSnapshot,
   protectTerminalAgentRuns,
   projectAgentPresentation
@@ -37,7 +38,9 @@ import type { AgentPanelProps } from './agent-panel'
 import { useAgentPanelRuntimeState } from './use-agent-panel-runtime-state'
 import { useAgentPanelConversationActions } from './use-agent-panel-conversation-actions'
 import { useAgentPanelSessionActions } from './use-agent-panel-session-actions'
+import { acpModelCatalogReady, useAgentAcpModelCatalog } from './use-agent-acp-model-catalog'
 import { reportRendererOperationError } from '../../diagnostics'
+import { latestAcpCommands } from './agent-acp-progress'
 
 export function useAgentPanelController(props: AgentPanelProps) {
   const runtime = useAgentPanelRuntimeState(props)
@@ -138,10 +141,6 @@ export function useAgentPanelController(props: AgentPanelProps) {
     .join(' ')
   const latestRun = runs[0] ?? null
   const modelSelection = activeSession?.modelSelection ?? providerCatalog.defaultSelection
-  const contextSnapshot = useMemo(
-    () => latestAgentContextSnapshot(events, runs, modelSelection),
-    [events, modelSelection, runs]
-  )
   const waitingProposal = proposals.find((proposal) => proposal.status === 'pending')
   const generatingProposal = proposals.find((proposal) => proposal.status === 'generating')
   const localWorkflowState = deriveAgentWorkflowState({
@@ -174,10 +173,41 @@ export function useAgentPanelController(props: AgentPanelProps) {
       ),
     [activeSession?.modelSelection, providerCatalog]
   )
-  const modelReady =
-    selectedModel?.preset.authConfigured === true &&
-    selectedModel.preset.enabled &&
-    selectedModel.model.enabled
+  const acpHarnessSelected = activeSession?.harness.type === 'acp'
+  const {
+    catalog: acpModelCatalog,
+    loading: acpModelCatalogLoading,
+    selectionPending: acpModelSelectionPending,
+    error: acpModelCatalogError,
+    refresh: refreshAcpModelCatalog,
+    setAcpModelSelection
+  } = useAgentAcpModelCatalog({
+    projectSessionId: props.projectSessionId,
+    activeSession,
+    open: props.open,
+    setSessions
+  })
+  const contextSnapshot = useMemo(
+    () =>
+      activeSession?.harness.type === 'acp'
+        ? latestAcpContextSnapshot(events, runs, {
+            harness: activeSession.harness,
+            selection: acpModelCatalog?.selection ?? null,
+            selectionStale: acpModelCatalog?.selectionStale ?? false
+          })
+        : latestAgentContextSnapshot(events, runs, modelSelection),
+    [acpModelCatalog, activeSession?.harness, events, modelSelection, runs]
+  )
+  const modelReady = acpHarnessSelected
+    ? acpModelCatalogReady({
+        catalog: acpModelCatalog,
+        loading: acpModelCatalogLoading,
+        selectionPending: acpModelSelectionPending,
+        error: acpModelCatalogError
+      })
+    : selectedModel?.preset.authConfigured === true &&
+      selectedModel.preset.enabled &&
+      selectedModel.model.enabled
   const supportedThinkingLevels = selectedModel?.model.supportedThinkingLevels ?? ['off']
   const availableModelPresets = useMemo(
     () =>
@@ -231,6 +261,7 @@ export function useAgentPanelController(props: AgentPanelProps) {
     setApprovalMode,
     setImageModelSelection,
     setInteractionMode,
+    setHarness,
     setModelSelection,
     setThinkingLevel,
     openSession,
@@ -327,7 +358,9 @@ export function useAgentPanelController(props: AgentPanelProps) {
             : busy || activeRun !== null || conversationLocked
               ? 'Finish the current Agent work or review before using a quick action.'
               : !modelReady
-                ? 'Choose an Agent model before using a quick action.'
+                ? acpHarnessSelected
+                  ? 'Choose an advertised ACP model before using a quick action.'
+                  : 'Choose an Agent model before using a quick action.'
                 : null
     if (quickActionBlocked !== null) {
       setError(quickActionBlocked)
@@ -504,7 +537,10 @@ export function useAgentPanelController(props: AgentPanelProps) {
     }
   }
 
-  const answerUserQuestion = async (answers: AskUserAnswer[]): Promise<void> => {
+  const submitUserQuestion = async (
+    answers: AskUserAnswer[],
+    action: 'answer' | 'decline'
+  ): Promise<void> => {
     if (activeSessionId === null || activeRun === null || pendingQuestion === null || busy) return
     const agentRunId = activeRun.agentRunId
     setBusy(true)
@@ -515,7 +551,8 @@ export function useAgentPanelController(props: AgentPanelProps) {
         agentSessionId: activeSessionId,
         agentRunId,
         toolCallId: pendingQuestion.toolCallId,
-        answers
+        answers,
+        action
       })
       await refreshSessionTruth(activeSessionId)
     } catch (cause) {
@@ -525,6 +562,9 @@ export function useAgentPanelController(props: AgentPanelProps) {
       setBusy(false)
     }
   }
+  const answerUserQuestion = async (answers: AskUserAnswer[]): Promise<void> =>
+    await submitUserQuestion(answers, 'answer')
+  const declineUserQuestion = async (): Promise<void> => await submitUserQuestion([], 'decline')
 
   const resumeWritingTask = async (): Promise<void> => {
     if (!canControlTask || activeSession === null || activeSession.writingTask === null) return
@@ -844,11 +884,14 @@ export function useAgentPanelController(props: AgentPanelProps) {
     sectionAvailable: props.activeSectionId !== null,
     scopePreference
   })
+  const nativeCommands =
+    activeSession?.harness.type === 'acp' ? latestAcpCommands(events, runs) : undefined
   const slashCommandCatalog = buildSlashCommands({
     selectionAvailable: selectionIsAvailable,
     sectionAvailable: props.activeSectionId !== null,
     scopePreference,
-    canCompact
+    canCompact,
+    nativeCommands
   })
   const slashQuery = slashCommandQuery(prompt)
   const slashCommands = filterComposerCommands(slashCommandCatalog, slashQuery ?? '')
@@ -883,6 +926,12 @@ export function useAgentPanelController(props: AgentPanelProps) {
     if (clearSlash) setPrompt('')
     if (command.action.kind === 'scope') {
       setScopePreference(command.action.value)
+    } else if (command.action.kind === 'acp') {
+      const nextPrompt = `/${command.action.command} `
+      pendingComposerCaretRef.current = nextPrompt.length
+      setPrompt(nextPrompt)
+      setComposerCaret(nextPrompt.length)
+      setSlashMenuDismissed(false)
     } else {
       void compactSession()
     }
@@ -967,6 +1016,12 @@ export function useAgentPanelController(props: AgentPanelProps) {
     workflowState,
     conversationLocked,
     canControlTask,
+    acpHarnessSelected,
+    acpModelCatalog,
+    acpModelCatalogLoading,
+    acpModelCatalogError,
+    refreshAcpModelCatalog,
+    setAcpModelSelection,
     modelReady,
     supportedThinkingLevels,
     availableModelPresets,
@@ -983,6 +1038,7 @@ export function useAgentPanelController(props: AgentPanelProps) {
     setApprovalMode,
     setImageModelSelection,
     setInteractionMode,
+    setHarness,
     setModelSelection,
     setThinkingLevel,
     openSession,
@@ -995,6 +1051,7 @@ export function useAgentPanelController(props: AgentPanelProps) {
     startRun,
     stopRun,
     answerUserQuestion,
+    declineUserQuestion,
     resumeWritingTask,
     reviseWritingTask,
     queueMessage,

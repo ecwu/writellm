@@ -25,7 +25,8 @@ export async function verifyPackageInventory(resources, target) {
     'out/main/agent-worker.js',
     'out/main/background-worker.js',
     'out/main/index-worker.js',
-    'out/main/logging-fixture.js'
+    'out/main/logging-fixture.js',
+    'out/main/acp-mcp-stdio.js'
   ]
   for (const workerEntry of workerEntries) {
     verifyLocalImports(workerEntry, extractUtf8(appAsar, workerEntry), pathSet)
@@ -117,6 +118,7 @@ export function verifyInventoryPaths(paths) {
     'out/main/background-worker.js',
     'out/main/index-worker.js',
     'out/main/logging-fixture.js',
+    'out/main/acp-mcp-stdio.js',
     'out/preload/index.js',
     'out/renderer/index.html',
     'node_modules/@silvia-odwyer/photon-node/photon_rs.js',

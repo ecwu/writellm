@@ -1,4 +1,5 @@
 import type { AgentRunRecord, AgentSessionRecord } from '../../../../shared/contracts/agent-ipc'
+import type { AcpModelCatalog, AcpModelSelection } from '../../../../shared/contracts/acp-harness'
 import type { AgentApprovalMode } from '../../../../shared/contracts/agent'
 import { useEffect, useState } from 'react'
 import type {
@@ -41,6 +42,7 @@ import {
   ToolActivityRow
 } from './agent-event-timeline'
 import { AgentModelPicker } from './agent-model-picker'
+import { AgentAcpModelPicker } from './agent-acp-model-picker'
 import { AgentThinkingPicker, thinkingLevelLabel } from './agent-thinking-picker'
 import {
   formatAgentDuration,
@@ -66,6 +68,11 @@ export function AgentDetailsDialog(props: {
   contextSnapshot: ReturnType<typeof latestAgentContextSnapshot>
   availableModelPresets: AgentProviderCatalog['presets']
   modelSelection: AgentModelSelection | null
+  acpModelCatalog: AcpModelCatalog | null
+  acpModelCatalogLoading: boolean
+  acpModelCatalogError: string | null
+  onAcpModelSelect(selection: AcpModelSelection): Promise<boolean>
+  onAcpModelRetry(): void
   thinkingLevel: AgentThinkingLevel
   supportedThinkingLevels: AgentThinkingLevel[]
   modelReady: boolean
@@ -92,25 +99,42 @@ export function AgentDetailsDialog(props: {
           <section className='grid gap-3'>
             <h3 className='text-sm font-semibold'>Conversation</h3>
             <div className='flex flex-wrap items-center gap-2'>
-              <AgentModelPicker
-                presets={props.availableModelPresets}
-                selection={props.modelSelection}
-                disabled={readonly}
-                onSelect={props.onModelSelect}
-              />
-              <AgentThinkingPicker
-                levels={props.supportedThinkingLevels}
-                value={props.thinkingLevel}
-                disabled={readonly || !props.modelReady}
-                onSelect={props.onThinkingSelect}
-              />
+              {props.session?.harness.type === 'acp' ? (
+                <AgentAcpModelPicker
+                  catalog={props.acpModelCatalog}
+                  loading={props.acpModelCatalogLoading}
+                  error={props.acpModelCatalogError}
+                  disabled={readonly || props.acpModelCatalogLoading}
+                  onSelect={props.onAcpModelSelect}
+                  onRetry={props.onAcpModelRetry}
+                />
+              ) : (
+                <>
+                  <AgentModelPicker
+                    presets={props.availableModelPresets}
+                    selection={props.modelSelection}
+                    disabled={readonly}
+                    onSelect={props.onModelSelect}
+                  />
+                  <AgentThinkingPicker
+                    levels={props.supportedThinkingLevels}
+                    value={props.thinkingLevel}
+                    disabled={readonly || !props.modelReady}
+                    onSelect={props.onThinkingSelect}
+                  />
+                </>
+              )}
             </div>
-            <ConversationImageModel
-              open={props.open}
-              selection={props.session?.imageModelSelection ?? null}
-              disabled={props.session?.status === 'archived' || props.session?.compatible === false}
-              onSelect={props.onImageModelSelect}
-            />
+            {props.session?.harness.type === 'acp' ? null : (
+              <ConversationImageModel
+                open={props.open}
+                selection={props.session?.imageModelSelection ?? null}
+                disabled={
+                  props.session?.status === 'archived' || props.session?.compatible === false
+                }
+                onSelect={props.onImageModelSelect}
+              />
+            )}
             <div className='flex flex-wrap gap-2'>
               {(['manual', 'section_auto', 'yolo'] as const).map((mode) => (
                 <Button
@@ -131,11 +155,15 @@ export function AgentDetailsDialog(props: {
           <section className='grid gap-3'>
             <h3 className='text-sm font-semibold'>Usage</h3>
             <dl className='grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-2 text-sm'>
-              <dt className='text-muted-foreground'>Tokens</dt>
-              <dd className='tabular-nums'>
-                {props.usage.inputTokens.toLocaleString()} in ·{' '}
-                {props.usage.outputTokens.toLocaleString()} out
-              </dd>
+              {props.session?.harness.type === 'acp' ? null : (
+                <>
+                  <dt className='text-muted-foreground'>Tokens</dt>
+                  <dd className='tabular-nums'>
+                    {props.usage.inputTokens.toLocaleString()} in ·{' '}
+                    {props.usage.outputTokens.toLocaleString()} out
+                  </dd>
+                </>
+              )}
               <dt className='text-muted-foreground'>Retries</dt>
               <dd>{props.usage.retryCount}</dd>
               <dt className='text-muted-foreground'>Run time</dt>
@@ -152,7 +180,7 @@ export function AgentDetailsDialog(props: {
             {run?.errorDetails === null || run?.errorDetails === undefined ? null : (
               <AgentDiagnosticDetails diagnostic={run.errorDetails} />
             )}
-            {props.contextSnapshot ? (
+            {props.session?.harness.type !== 'acp' && props.contextSnapshot ? (
               <div className='grid gap-2 text-xs text-muted-foreground'>
                 <div className='flex justify-between gap-3'>
                   <span>Context</span>

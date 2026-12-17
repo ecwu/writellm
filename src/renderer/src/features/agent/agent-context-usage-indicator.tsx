@@ -10,6 +10,7 @@ export interface AgentContextUsageDisplay {
   leftPercent: number
   percentageLabel: string
   tokensLabel: string
+  costLabel: string | null
   ariaValueText: string
 }
 
@@ -64,6 +65,9 @@ export function AgentContextUsageIndicator(props: {
         <span className='text-background/70'>Context window</span>
         <span className='font-medium tabular-nums'>{display.percentageLabel}</span>
         <span className='tabular-nums'>{display.tokensLabel}</span>
+        {display.costLabel === null ? null : (
+          <span className='tabular-nums'>Session cost {display.costLabel}</span>
+        )}
       </TooltipContent>
     </Tooltip>
   )
@@ -74,13 +78,22 @@ export function agentContextUsageDisplay(snapshot: AgentContextSnapshot): AgentC
   const leftPercent = Math.max(0, 100 - usedPercent)
   const estimateMarker = snapshot.estimated ? '~' : ''
   const estimateWord = snapshot.estimated ? 'Estimated ' : ''
+  const costLabel =
+    snapshot.cost === undefined
+      ? null
+      : `${formatCostAmount(snapshot.cost.amount)} ${snapshot.cost.currency}`
   return {
     usedPercent,
     leftPercent,
     percentageLabel: `${estimateMarker}${usedPercent}% used (${estimateMarker}${leftPercent}% left)`,
     tokensLabel: `${estimateMarker}${formatCompactTokens(snapshot.used)} / ${formatCompactTokens(snapshot.contextWindowTokens)} tokens used`,
-    ariaValueText: `${estimateWord}${usedPercent}% used, ${leftPercent}% left. ${snapshot.used.toLocaleString('en')} of ${snapshot.contextWindowTokens.toLocaleString('en')} tokens used.`
+    costLabel,
+    ariaValueText: `${estimateWord}${usedPercent}% used, ${leftPercent}% left. ${snapshot.used.toLocaleString('en')} of ${snapshot.contextWindowTokens.toLocaleString('en')} tokens used.${costLabel === null ? '' : ` Session cost ${costLabel}.`}`
   }
+}
+
+function formatCostAmount(amount: number): string {
+  return amount.toLocaleString('en', { maximumFractionDigits: 8 })
 }
 
 function formatCompactTokens(tokens: number): string {

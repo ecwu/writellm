@@ -1,4 +1,5 @@
 import type { AgentApprovalMode, AgentInteractionMode } from '../../../../shared/contracts/agent'
+import type { HarnessSelection } from '../../../../shared/contracts/acp-harness'
 import type {
   AgentModelSelection,
   AgentThinkingLevel,
@@ -58,10 +59,11 @@ export function useAgentPanelSessionActions(input: {
     titleGeneratingIds
   } = input.runtime
 
-  const createSession = async (): Promise<AgentSessionRecord> => {
+  const createSession = async (harness?: HarnessSelection): Promise<AgentSessionRecord> => {
     const origin = activeSessionIdRef.current
     const created = await window.desktop.agent.createSession({
-      projectSessionId: props.projectSessionId
+      projectSessionId: props.projectSessionId,
+      ...(harness === undefined ? {} : { harness })
     })
     setSessions((current) => [created, ...current])
     if (activeSessionIdRef.current === origin) {
@@ -145,6 +147,28 @@ export function useAgentPanelSessionActions(input: {
       setSessions((current) => upsertSession(current, updated))
     } catch (cause) {
       reportRendererOperationError(cause, 'agent.session.set-interaction-mode')
+      setError(errorMessage(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const setHarness = async (harness: HarnessSelection): Promise<void> => {
+    if (activeSessionArchived || activeRun !== null || conversationLocked) return
+    setBusy(true)
+    setError(null)
+    try {
+      const session =
+        activeSession === null
+          ? await createSession(harness)
+          : await window.desktop.agent.setHarness({
+              projectSessionId: props.projectSessionId,
+              agentSessionId: activeSession.agentSessionId,
+              harness
+            })
+      setSessions((current) => upsertSession(current, session))
+    } catch (cause) {
+      reportRendererOperationError(cause, 'agent.session.set-harness')
       setError(errorMessage(cause))
     } finally {
       setBusy(false)
@@ -304,6 +328,7 @@ export function useAgentPanelSessionActions(input: {
 
   const canCompact =
     activeSession?.status === 'active' &&
+    activeSession.harness.type === 'pi' &&
     activeSession.compatible &&
     workflowState === 'idle' &&
     hasManualCompactionHead(events)
@@ -334,6 +359,7 @@ export function useAgentPanelSessionActions(input: {
     setApprovalMode,
     setImageModelSelection,
     setInteractionMode,
+    setHarness,
     setModelSelection,
     setThinkingLevel,
     openSession,

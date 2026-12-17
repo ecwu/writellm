@@ -11,7 +11,7 @@ interface ToolContinuation {
   continuationId: string
   pendingModelRequestIds: Set<string>
   canSend(): boolean
-  send(modelRequestId: string): void
+  send(modelRequestId: string): void | Promise<void>
 }
 
 export class ToolContinuationRequests {
@@ -49,7 +49,7 @@ export class ToolContinuationRequests {
     pendingModelRequestIds.add(modelRequestId)
     if (this.#closed || !input.canSend()) return
     try {
-      input.send(modelRequestId)
+      await input.send(modelRequestId)
     } catch (err) {
       input.log.error(
         {

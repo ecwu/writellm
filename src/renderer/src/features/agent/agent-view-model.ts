@@ -33,6 +33,14 @@ import type {
   AgentRunRecord,
   AgentSessionRecord
 } from '../../../../shared/contracts/agent-ipc'
+import type {
+  AcpHarnessSelection,
+  AcpModelSelection
+} from '../../../../shared/contracts/acp-harness'
+import {
+  acpProgressPayloadSchema,
+  type AcpProgressPayload
+} from '../../../../shared/contracts/acp-progress'
 import {
   agentDiagnosticErrorSchema,
   type AgentDiagnosticError
@@ -42,6 +50,7 @@ import type { AgentModelSelection } from '../../../../shared/contracts/providers
 import {
   agentToolCallPayloadSchema,
   agentToolResultPayloadSchema,
+  persistedAgentToolNameSchema,
   askUserArgsSchema,
   askUserResultSchema
 } from '../../../../shared/contracts/agent-tools'
@@ -161,6 +170,23 @@ export function groupAgentConversations(sessions: readonly AgentSessionRecord[])
   }
 }
 
+export interface AgentNativeToolPresentation {
+  eventId: string
+  latestEventId: string
+  runId: string | null
+  toolCallId: string
+  label: string
+  toolKind?: string
+  typedToolName: string | null
+  status: Extract<AcpProgressPayload, { kind: 'tool' }>['status']
+  statusLabel: string
+  startTimestamp: number
+  durationMs: number
+}
+
+type AgentHarnessNotice = Extract<AcpProgressPayload, { kind: 'plan' | 'thought' | 'notice' }>
+type AgentHarnessCompaction = Extract<AcpProgressPayload, { kind: 'compaction' }>
+
 type AgentContent =
   | {
       type: 'message'
@@ -185,6 +211,7 @@ type AgentContent =
       id: string
       runId: string | null
       tools: AgentToolPresentation[]
+      nativeTools: AgentNativeToolPresentation[]
       status: AgentActivityStatus
       summary: string
       failedCount: number
@@ -217,14 +244,66 @@ type AgentContent =
   | { type: 'notice'; kind: 'tool'; id: string; tool: AgentToolPresentation }
   | { type: 'notice'; kind: 'approval'; id: string; payload: AgentApprovalDecisionPayload }
   | { type: 'notice'; kind: 'terminal'; id: string; terminal: AgentRunTerminal }
+  | {
+      type: 'notice'
+      kind: 'harness'
+      id: string
+      runId: string | null
+      event: AgentEventRecord
+      payload: AgentHarnessNotice
+    }
   | { type: 'compaction'; state: 'running'; id: string; payload: AgentCompactionStartedPayload }
   | { type: 'compaction'; state: 'complete'; id: string; payload: AgentCompactionSummaryPayload }
   | { type: 'compaction'; state: 'error'; id: string; payload: AgentCompactionFailedPayload }
+  | {
+      type: 'compaction'
+      state: 'harness'
+      id: string
+      runId: string | null
+      event: AgentEventRecord
+      payload: AgentHarnessCompaction
+    }
 
 export type AgentTimelineItem = AgentContent & {
   runId: string | null
   defaultOpen: boolean
   runDurationMs?: number
+}
+
+export type AgentApplicationOutcomeKind =
+  | 'awaiting_review'
+  | 'generating'
+  | 'applied'
+  | 'mixed'
+  | 'no_change'
+  | 'rejected'
+  | 'failed'
+  | 'conflict'
+  | 'undone'
+  | 'superseded'
+
+/**
+ * The application-owned result of the latest writing turn that produced a durable
+ * proposal. Scope titles resolve against the active outline at render time, so a
+ * proposal that creates a section keeps the title from its own durable preview.
+ */
+export type AgentApplicationOutcomeScope =
+  | { kind: 'section'; sectionId: string; title: string | null }
+  | { kind: 'outline'; title: string | null; created: boolean }
+  | { kind: 'brief' }
+  | { kind: 'writing_rules' }
+
+export interface AgentApplicationOutcome {
+  kind: AgentApplicationOutcomeKind
+  scopes: AgentApplicationOutcomeScope[]
+  proposalIds: string[]
+  savedCount: number
+  unappliedCount: number
+}
+
+export interface AgentApplicationOutcomeText {
+  message: string
+  remainingAction: string | null
 }
 
 export interface AgentPresentation {
@@ -235,6 +314,7 @@ export interface AgentPresentation {
   currentVisual: AgentThinkingVisualState
   providerMetadata: AgentAssistantMessagePayload['metadata'] | null
   historicalDiagnostics: AgentEventRecord[]
+  applicationOutcome: AgentApplicationOutcome | null
 }
 
 export function mergeAgentEvents(
@@ -399,11 +479,15 @@ export function projectAgentPresentation(input: {
       proposal.replacesProposalId === null ? [] : [proposal.replacesProposalId]
     )
   )
-  const proposalsByToolCall = new Map(
-    proposals
-      .filter((proposal) => !replacedProposalIds.has(proposal.proposalId))
-      .map((proposal) => [proposal.agentToolCallId, proposal] as const)
+  const visibleProposals = proposals.filter(
+    (proposal) => !replacedProposalIds.has(proposal.proposalId)
   )
+  const proposalsByToolCall = new Map(
+    visibleProposals.map(
+      (proposal) => [`${proposal.agentRunId}:${proposal.agentToolCallId}`, proposal] as const
+    )
+  )
+  const acpProgress = indexAcpProgress(orderedEvents)
 
   const items: AgentContent[] = []
   const toolsById = new Map<string, AgentToolPresentation>()
@@ -411,29 +495,58 @@ export function projectAgentPresentation(input: {
   const lastAssistantContentByRun = new Map<string, string>()
   let providerMetadata: AgentAssistantMessagePayload['metadata'] | null = null
   let pendingTools: AgentToolPresentation[] = []
+  let pendingNativeTools: AgentNativeToolPresentation[] = []
+  let pendingActivityEventId: string | null = null
+  const nativeTools: AgentNativeToolPresentation[] = []
   const flushTools = (): void => {
-    if (pendingTools.length === 0) return
+    if (pendingTools.length === 0 && pendingNativeTools.length === 0) return
     const tools = pendingTools
+    const acpTools = pendingNativeTools
+    const activityEventId = pendingActivityEventId
     pendingTools = []
-    const runId = tools[0]?.runId ?? null
+    pendingNativeTools = []
+    pendingActivityEventId = null
+    const runId = tools[0]?.runId ?? acpTools[0]?.runId ?? null
     const terminal = terminalsByRunId.get(runId ?? '')
+    const typedSummary = tools.length > 0 ? summarizeAgentActivity(tools) : null
+    const nativeSummary =
+      acpTools.length === 0
+        ? null
+        : acpTools.length === 1
+          ? `Harness · ${acpTools[0]?.label ?? 'activity'}`
+          : 'Harness activity'
+    const startTimestamps = [
+      ...tools.map((tool) => tool.call.timestamp),
+      ...acpTools.map((tool) => tool.startTimestamp)
+    ]
+    const endTimestamps = [
+      ...tools.map((tool) => tool.call.timestamp + tool.durationMs),
+      ...acpTools.map((tool) => tool.startTimestamp + tool.durationMs)
+    ]
     items.push({
       type: 'activity',
-      id: `activity-${tools[0]?.eventId ?? items.length}`,
+      id: `activity-${activityEventId ?? items.length}`,
       runId,
       tools,
-      status: activityStatus(tools, terminal?.status),
-      summary: summarizeAgentActivity(tools),
-      durationMs:
-        Math.max(...tools.map((tool) => tool.call.timestamp + tool.durationMs)) -
-        Math.min(...tools.map((tool) => tool.call.timestamp)),
-      failedCount: failedAgentToolCount(tools),
+      nativeTools: acpTools,
+      status: combinedActivityStatus(tools, acpTools, terminal?.status),
+      summary: [typedSummary, nativeSummary].filter(Boolean).join(', '),
+      durationMs: Math.max(0, Math.max(...endTimestamps) - Math.min(...startTimestamps)),
+      failedCount:
+        failedAgentToolCount(tools) + acpTools.filter((tool) => tool.status === 'failed').length,
       citations: dedupeCitationDisplays(
         tools.flatMap((tool) =>
           tool.result === null ? [] : citationDisplaysForToolResult(tool.result)
         )
       )
     })
+  }
+  const queueNativeTool = (tool: AgentNativeToolPresentation): void => {
+    const pendingRunId = pendingTools[0]?.runId ?? pendingNativeTools[0]?.runId ?? null
+    if (pendingRunId !== tool.runId) flushTools()
+    if (pendingActivityEventId === null) pendingActivityEventId = tool.eventId
+    pendingNativeTools.push(tool)
+    nativeTools.push(tool)
   }
 
   for (const event of orderedEvents) {
@@ -516,7 +629,8 @@ export function projectAgentPresentation(input: {
               runsById.get(event.agentRunId)?.status !== 'running'))
       })
       toolsById.set(toolKey, tool)
-      if (pendingTools.length > 0 && pendingTools[0]?.runId !== tool.runId) flushTools()
+      const pendingRunId = pendingTools[0]?.runId ?? pendingNativeTools[0]?.runId ?? null
+      if (pendingRunId !== tool.runId) flushTools()
       if (tool.kind === 'question') {
         flushTools()
         if (tool.status !== 'running') {
@@ -542,7 +656,8 @@ export function projectAgentPresentation(input: {
       }
       if (tool.kind === 'change') {
         flushTools()
-        const proposal = proposalsByToolCall.get(parsed.data.toolCallId) ?? null
+        const proposal =
+          proposalsByToolCall.get(`${event.agentRunId}:${parsed.data.toolCallId}`) ?? null
         items.push({
           type: 'change',
           id: event.agentEventId,
@@ -575,7 +690,58 @@ export function projectAgentPresentation(input: {
           items.push({ type: 'notice', kind: 'tool', id: event.agentEventId, tool })
         }
       } else {
+        if (pendingActivityEventId === null) pendingActivityEventId = event.agentEventId
         pendingTools.push(tool)
+      }
+      continue
+    }
+    if (event.type === 'acp_progress') {
+      const parsed = acpProgressPayloadSchema.safeParse(event.payload)
+      if (!parsed.success) {
+        historicalDiagnostics.push(event)
+        continue
+      }
+      if (parsed.data.kind === 'tool') {
+        const progress = acpProgress.tools.get(event.agentEventId)
+        if (progress === undefined) continue
+        historicalDiagnostics.push(event)
+        if (acpProgress.confirmedToolKeys.has(progress.key)) continue
+        queueNativeTool(presentNativeTool(progress))
+        continue
+      }
+      const harness = acpProgress.harness.get(event.agentEventId)
+      if (harness === undefined) continue
+      flushTools()
+      const payload = harness.latest.payload
+      const runId = harness.latest.event.agentRunId
+      if (payload.kind === 'compaction') {
+        items.push({
+          type: 'compaction',
+          state: 'harness',
+          id: `acp-compaction-${runId ?? ''}-${payload.compactionId}`,
+          runId,
+          event: harness.first.event,
+          payload
+        })
+      } else if (
+        payload.kind === 'plan' ||
+        payload.kind === 'thought' ||
+        payload.kind === 'notice'
+      ) {
+        const id =
+          payload.kind === 'plan'
+            ? `acp-plan-${runId ?? ''}-${payload.planId ?? 'default'}`
+            : payload.kind === 'thought'
+              ? `acp-thought-${runId ?? ''}-${payload.messageId ?? harness.first.event.agentEventId}`
+              : harness.first.event.agentEventId
+        items.push({
+          type: 'notice',
+          kind: 'harness',
+          id,
+          runId,
+          event: harness.first.event,
+          payload
+        })
       }
       continue
     }
@@ -807,14 +973,247 @@ export function projectAgentPresentation(input: {
       item.runDurationMs = terminal.durationMs
   }
   const current = tools.findLast((tool) => tool.runId === activeRunId && tool.status === 'running')
+  const currentNative = nativeTools.findLast(
+    (tool) =>
+      tool.runId === activeRunId && (tool.status === 'pending' || tool.status === 'in_progress')
+  )
   return {
     timeline,
     tools,
     citationsById,
-    currentActivity: current?.label ?? null,
+    currentActivity: current?.label ?? currentNative?.label ?? null,
     currentVisual: current?.visual ?? 'working',
     providerMetadata,
-    historicalDiagnostics
+    historicalDiagnostics,
+    applicationOutcome: projectApplicationOutcome(visibleProposals)
+  }
+}
+
+function proposalOrder(left: MutationProposalRecord, right: MutationProposalRecord): number {
+  return left.createdAt === right.createdAt
+    ? left.proposalId.localeCompare(right.proposalId)
+    : left.createdAt.localeCompare(right.createdAt)
+}
+
+function projectApplicationOutcome(
+  proposals: readonly MutationProposalRecord[]
+): AgentApplicationOutcome | null {
+  const latest = [...proposals].sort(proposalOrder).at(-1)
+  if (latest === undefined) return null
+  const runProposals = proposals.filter((proposal) => proposal.agentRunId === latest.agentRunId)
+  const pending = runProposals.filter((proposal) => proposal.status === 'pending')
+  const generating = runProposals.filter((proposal) => proposal.status === 'generating')
+  const saved = runProposals.filter(
+    (proposal) => proposal.status === 'applied' || proposal.status === 'approved'
+  )
+  const noChange = runProposals.filter((proposal) => proposal.status === 'satisfied')
+  const rejected = runProposals.filter((proposal) => proposal.status === 'rejected')
+  const failed = runProposals.filter((proposal) => proposal.status === 'failed')
+  const conflict = runProposals.filter((proposal) => proposal.status === 'conflicted')
+  const undone = runProposals.filter((proposal) => proposal.status === 'undone')
+  const superseded = runProposals.filter((proposal) => proposal.status === 'superseded')
+  const unappliedCount = failed.length + conflict.length + rejected.length
+
+  let kind: AgentApplicationOutcomeKind
+  let relevant: MutationProposalRecord[]
+  if (pending.length > 0) {
+    kind = 'awaiting_review'
+    relevant = pending
+  } else if (generating.length > 0) {
+    kind = 'generating'
+    relevant = generating
+  } else if (saved.length > 0) {
+    kind = unappliedCount > 0 ? 'mixed' : 'applied'
+    relevant = saved
+  } else if (noChange.length > 0) {
+    kind = 'no_change'
+    relevant = noChange
+  } else if (undone.length > 0) {
+    kind = 'undone'
+    relevant = undone
+  } else if (conflict.length > 0) {
+    kind = 'conflict'
+    relevant = conflict
+  } else if (failed.length > 0) {
+    kind = 'failed'
+    relevant = failed
+  } else if (rejected.length > 0) {
+    kind = 'rejected'
+    relevant = rejected
+  } else if (superseded.length > 0) {
+    kind = 'superseded'
+    relevant = superseded
+  } else {
+    return null
+  }
+
+  const scopes = new Map<string, AgentApplicationOutcomeScope>()
+  for (const proposal of relevant) {
+    for (const scope of applicationScopesForProposal(proposal)) {
+      scopes.set(applicationScopeKey(scope), scope)
+    }
+  }
+  return {
+    kind,
+    scopes: [...scopes.values()],
+    proposalIds: relevant.map((proposal) => proposal.proposalId),
+    savedCount: saved.length,
+    unappliedCount
+  }
+}
+
+function applicationScopesForProposal(
+  proposal: MutationProposalRecord
+): AgentApplicationOutcomeScope[] {
+  const preview = proposal.payload.preview
+  const presentation = preview.presentation
+  if (proposal.payload.kind === 'brief_update') {
+    return [presentation?.kind === 'writing_rules' ? { kind: 'writing_rules' } : { kind: 'brief' }]
+  }
+  if (proposal.payload.kind === 'outline_patch') {
+    if (presentation?.kind === 'outline_operations') {
+      const scopes: AgentApplicationOutcomeScope[] = presentation.operations.map((operation) => {
+        if (operation.type === 'create') {
+          return { kind: 'outline', title: operation.section.title, created: true }
+        }
+        if (operation.type === 'update' || operation.type === 'move') {
+          return { kind: 'outline', title: operation.title, created: false }
+        }
+        return { kind: 'outline', title: operation.section.title, created: false }
+      })
+      if (scopes.length > 0) return scopes
+    }
+    const sectionId = preview.affectedSectionIds[0]
+    return [
+      sectionId === undefined
+        ? { kind: 'outline', title: null, created: false }
+        : { kind: 'section', sectionId, title: null }
+    ]
+  }
+  return [{ kind: 'section', sectionId: proposal.payload.mutation.sectionId, title: null }]
+}
+
+function applicationScopeKey(scope: AgentApplicationOutcomeScope): string {
+  if (scope.kind === 'section') return `section:${scope.sectionId}`
+  if (scope.kind === 'outline')
+    return `outline:${scope.created ? 'create' : 'entry'}:${scope.title ?? ''}`
+  return scope.kind
+}
+
+function clipApplicationScopeTitle(title: string): string | null {
+  const trimmed = title.trim()
+  if (trimmed.length === 0) return null
+  return trimmed.length <= 160 ? trimmed : `${trimmed.slice(0, 159)}…`
+}
+
+function formatApplicationOutcomeScope(
+  scope: AgentApplicationOutcomeScope,
+  sectionTitles: Readonly<Record<string, string>>
+): string {
+  if (scope.kind === 'brief') return 'the project brief'
+  if (scope.kind === 'writing_rules') return 'the Writing Rules'
+  if (scope.kind === 'outline') {
+    const title = scope.title === null ? null : clipApplicationScopeTitle(scope.title)
+    if (title === null) return 'the outline'
+    return scope.created ? `the new section “${title}”` : `the outline entry “${title}”`
+  }
+  const title =
+    scope.title === null
+      ? (sectionTitles[scope.sectionId] ?? null)
+      : clipApplicationScopeTitle(scope.title)
+  return title === null ? 'a manuscript section' : `section “${title}”`
+}
+
+function formatApplicationOutcomeScopes(
+  scopes: readonly AgentApplicationOutcomeScope[],
+  sectionTitles: Readonly<Record<string, string>>
+): string {
+  const resolvedSectionTitles = new Set(
+    scopes.flatMap((scope) => {
+      if (scope.kind !== 'section') return []
+      const title = scope.title ?? sectionTitles[scope.sectionId]
+      return title === undefined || title === null ? [] : [title.trim()]
+    })
+  )
+  const distinctScopes = scopes.filter((scope) => {
+    if (scope.kind !== 'outline' || scope.title === null) return true
+    return !resolvedSectionTitles.has(scope.title.trim())
+  })
+  const labels = [
+    ...new Set(distinctScopes.map((scope) => formatApplicationOutcomeScope(scope, sectionTitles)))
+  ]
+  if (labels.length === 0) return 'the manuscript'
+  if (labels.length === 1) return labels[0] ?? 'the manuscript'
+  if (labels.length <= 3) {
+    return `${labels.slice(0, -1).join(', ')} and ${labels.at(-1)}`
+  }
+  return `${labels[0]}, ${labels[1]}, and ${labels.length - 2} more`
+}
+
+/**
+ * Application-owned copy for a durable proposal outcome. It never claims that a
+ * tool succeeded; only proposal status and the resolved manuscript scope decide
+ * whether anything was saved or still needs review.
+ */
+export function agentApplicationOutcomeText(
+  outcome: AgentApplicationOutcome,
+  sectionTitles: Readonly<Record<string, string>>
+): AgentApplicationOutcomeText {
+  const scope = formatApplicationOutcomeScopes(outcome.scopes, sectionTitles)
+  switch (outcome.kind) {
+    case 'awaiting_review':
+      return {
+        message:
+          outcome.savedCount > 0
+            ? `WriteLLM saved an earlier reviewed change, and a further change to ${scope} is waiting for your review.`
+            : `WriteLLM prepared a reviewable change to ${scope}. It is waiting for your review; nothing has been saved yet.`,
+        remainingAction: 'Review the proposal to apply it, request changes, or reject it.'
+      }
+    case 'generating':
+      return {
+        message: `WriteLLM is generating an image for ${scope}. Review will follow when it is ready.`,
+        remainingAction: 'Wait for image generation to finish.'
+      }
+    case 'applied':
+      return {
+        message: `WriteLLM saved the reviewed change to ${scope}.`,
+        remainingAction: 'No further action is needed.'
+      }
+    case 'mixed':
+      return {
+        message: `WriteLLM saved the reviewed change to ${scope}; ${outcome.unappliedCount} other ${outcome.unappliedCount === 1 ? 'proposal' : 'proposals'} could not be applied.`,
+        remainingAction: 'Review the conversation or send a new instruction.'
+      }
+    case 'no_change':
+      return {
+        message: `WriteLLM found that ${scope} already contains the proposed change, so nothing new was saved.`,
+        remainingAction: 'No further action is needed.'
+      }
+    case 'rejected':
+      return {
+        message: `WriteLLM's proposed change to ${scope} was rejected, so nothing was saved.`,
+        remainingAction: 'Request changes or send a new instruction.'
+      }
+    case 'failed':
+      return {
+        message: `WriteLLM could not complete the proposed change to ${scope}; nothing was saved.`,
+        remainingAction: 'Check Details or try again.'
+      }
+    case 'conflict':
+      return {
+        message: `WriteLLM could not save the proposed change to ${scope} because it no longer matches the latest section; nothing was saved.`,
+        remainingAction: 'Review the latest section and try again.'
+      }
+    case 'undone':
+      return {
+        message: `WriteLLM reverted the saved change to ${scope}, restoring the previous revision.`,
+        remainingAction: 'No further action is needed.'
+      }
+    case 'superseded':
+      return {
+        message: `WriteLLM's earlier proposal for ${scope} was replaced by a newer proposal.`,
+        remainingAction: 'Review the latest proposal.'
+      }
   }
 }
 
@@ -942,6 +1341,37 @@ function changeSetGroup(
     key: `2:section:${sectionId}`,
     label: sectionTitles[sectionId] ?? `Section ${sectionId.slice(0, 8)}`
   }
+}
+
+function combinedActivityStatus(
+  tools: AgentToolActivity[],
+  nativeTools: AgentNativeToolPresentation[],
+  terminalStatus?: AgentRunTerminal['status']
+): AgentActivityStatus {
+  const failedCount =
+    failedAgentToolCount(tools) + nativeTools.filter((tool) => tool.status === 'failed').length
+  if (failedCount > 0) {
+    return failedCount === tools.length + nativeTools.length ? 'error' : 'partial'
+  }
+  const nativeStopped = nativeTools.some(
+    (tool) =>
+      tool.status === 'cancelled' ||
+      (terminalStatus !== undefined && (tool.status === 'pending' || tool.status === 'in_progress'))
+  )
+  if (
+    nativeStopped ||
+    tools.some((tool) => toolWasStopped(tool)) ||
+    (terminalStatus !== undefined && tools.some((tool) => tool.result === null))
+  ) {
+    return 'stopped'
+  }
+  if (
+    tools.some((tool) => tool.result === null) ||
+    nativeTools.some((tool) => tool.status === 'pending' || tool.status === 'in_progress')
+  ) {
+    return 'running'
+  }
+  return 'complete'
 }
 
 export function activityStatus(
@@ -1269,6 +1699,11 @@ export interface AgentContextSnapshot {
   estimated: boolean
   contextWindowTokens: number
   percent: number
+  /** Optional native harness cost, preserved in its own currency. */
+  cost?: {
+    amount: number
+    currency: string
+  }
 }
 
 export function latestAgentContextSnapshot(
@@ -1307,6 +1742,306 @@ export function latestAgentContextSnapshot(
     }
   }
   return null
+}
+
+export interface AcpContextUsageInput {
+  harness: AcpHarnessSelection
+  selection: AcpModelSelection | null
+  selectionStale?: boolean
+}
+
+function latestRunByActivity(runs: readonly AgentRunRecord[]): AgentRunRecord | null {
+  return (
+    [...runs]
+      .sort((left, right) =>
+        left.updatedAt === right.updatedAt
+          ? left.startedAt.localeCompare(right.startedAt)
+          : left.updatedAt.localeCompare(right.updatedAt)
+      )
+      .at(-1) ?? null
+  )
+}
+
+function sameAcpModel(
+  runModel: AcpModelSelection | null | undefined,
+  selection: AcpModelSelection
+): boolean {
+  if (runModel === null || runModel === undefined) return false
+  if (runModel.method === 'model' || selection.method === 'model') {
+    return (
+      runModel.method === 'model' &&
+      selection.method === 'model' &&
+      runModel.modelId === selection.modelId
+    )
+  }
+  return (
+    runModel.model.configId === selection.model.configId &&
+    runModel.model.value === selection.model.value
+  )
+}
+
+/**
+ * ACP reports cumulative native session usage, not per-request provider usage. Only the
+ * latest run of the active ACP harness may supply it, and its native size is authoritative.
+ * A known different model, another harness, an older/foreign run, or inherited evidence is
+ * hidden instead of borrowing a context window from it.
+ */
+export function latestAcpContextSnapshot(
+  events: readonly AgentEventRecord[],
+  runs: readonly AgentRunRecord[],
+  input: AcpContextUsageInput
+): AgentContextSnapshot | null {
+  if (input.selectionStale === true) return null
+  const run = latestRunByActivity(runs)
+  if (run === null || run.harness.type !== 'acp' || run.harness.agent !== input.harness.agent) {
+    return null
+  }
+  if (input.selection !== null && !sameAcpModel(run.acpModel, input.selection)) return null
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (
+      event === undefined ||
+      event.inheritedFrom ||
+      event.type !== 'acp_progress' ||
+      event.agentRunId !== run.agentRunId
+    ) {
+      continue
+    }
+    const parsed = acpProgressPayloadSchema.safeParse(event.payload)
+    if (!parsed.success || parsed.data.kind !== 'usage') continue
+    const usage = parsed.data
+    if (usage.size <= 0) continue
+    return {
+      agentRunId: run.agentRunId,
+      used: usage.used,
+      estimated: false,
+      contextWindowTokens: usage.size,
+      percent: Math.min(100, Math.max(0, (usage.used / usage.size) * 100)),
+      ...(usage.cost === undefined ? {} : { cost: { ...usage.cost } })
+    }
+  }
+  return null
+}
+
+type AcpToolProgressEntry = {
+  event: AgentEventRecord
+  payload: Extract<AcpProgressPayload, { kind: 'tool' }>
+}
+type AcpToolProgressGroup = {
+  key: string
+  first: AcpToolProgressEntry
+  latest: AcpToolProgressEntry
+  typedToolName: string | null
+}
+type AcpHarnessProgressEntry = {
+  event: AgentEventRecord
+  payload: AgentHarnessNotice | AgentHarnessCompaction
+}
+type AcpHarnessProgressGroup = {
+  first: AcpHarnessProgressEntry
+  latest: AcpHarnessProgressEntry
+}
+type AcpDurableCall = {
+  event: AgentEventRecord
+  toolCallId: string
+  isError: boolean | null
+}
+
+function indexAcpProgress(events: AgentEventRecord[]): {
+  tools: ReadonlyMap<string, AcpToolProgressGroup>
+  confirmedToolKeys: ReadonlySet<string>
+  harness: ReadonlyMap<string, AcpHarnessProgressGroup>
+} {
+  const toolGroups = new Map<string, AcpToolProgressGroup>()
+  const harnessLatest = new Map<string, AcpHarnessProgressGroup>()
+  const updateHarness = (key: string, entry: AcpHarnessProgressEntry): void => {
+    const previous = harnessLatest.get(key)
+    harnessLatest.set(key, { first: previous?.first ?? entry, latest: entry })
+  }
+  for (const event of events) {
+    const parsed = acpProgressPayloadSchema.safeParse(event.payload)
+    if (!parsed.success) continue
+    const payload = parsed.data
+    const runId = event.agentRunId ?? ''
+    switch (payload.kind) {
+      case 'tool': {
+        const key = `tool:${runId}:${payload.toolCallId}`
+        const entry = { event, payload }
+        const previous = toolGroups.get(key)
+        toolGroups.set(key, {
+          key,
+          first: previous?.first ?? entry,
+          latest: entry,
+          typedToolName: acpTypedToolName(payload)
+        })
+        continue
+      }
+      case 'plan': {
+        const key = `plan:${runId}:${payload.planId ?? ''}`
+        if (payload.operation === 'remove') harnessLatest.delete(key)
+        else updateHarness(key, { event, payload })
+        continue
+      }
+      case 'compaction':
+        updateHarness(`compaction:${runId}:${payload.compactionId}`, { event, payload })
+        continue
+      case 'thought': {
+        const key = `thought:${runId}:${payload.messageId ?? ''}`
+        const previous = harnessLatest.get(key)
+        updateHarness(key, {
+          event,
+          payload: {
+            ...payload,
+            text:
+              previous?.latest.payload.kind === 'thought'
+                ? `${previous.latest.payload.text}${payload.text}`
+                : payload.text
+          }
+        })
+        continue
+      }
+      case 'notice':
+        updateHarness(`notice:${event.agentEventId}`, { event, payload })
+        continue
+      case 'commands':
+      case 'session_info':
+      case 'usage':
+        continue
+    }
+  }
+
+  const confirmedToolKeys = new Set<string>()
+  const nativeByType = new Map<string, AcpToolProgressGroup[]>()
+  for (const group of toolGroups.values()) {
+    if (group.typedToolName === null) continue
+    const key = `${group.latest.event.agentRunId}:${group.typedToolName}`
+    const groups = nativeByType.get(key) ?? []
+    groups.push(group)
+    nativeByType.set(key, groups)
+  }
+  const durableResults = new Map<string, boolean>()
+  for (const event of events) {
+    if (event.type !== 'tool_result') continue
+    const parsed = agentToolResultPayloadSchema.safeParse(event.payload)
+    if (parsed.success) {
+      durableResults.set(`${event.agentRunId}:${parsed.data.toolCallId}`, parsed.data.isError)
+    }
+  }
+  const durableByType = new Map<string, AcpDurableCall[]>()
+  for (const event of events) {
+    if (event.type !== 'tool_call') continue
+    const parsed = agentToolCallPayloadSchema.safeParse(event.payload)
+    if (!parsed.success) continue
+    const key = `${event.agentRunId}:${parsed.data.toolName}`
+    const calls = durableByType.get(key) ?? []
+    calls.push({
+      event,
+      toolCallId: parsed.data.toolCallId,
+      isError: durableResults.get(`${event.agentRunId}:${parsed.data.toolCallId}`) ?? null
+    })
+    durableByType.set(key, calls)
+  }
+  for (const [key, groups] of nativeByType) {
+    const calls = [...(durableByType.get(key) ?? [])].sort(
+      (left, right) => left.event.sequence - right.event.sequence
+    )
+    groups.sort((left, right) => left.first.event.sequence - right.first.event.sequence)
+    for (const group of groups) {
+      const exactIndex = calls.findIndex(
+        (call) => call.toolCallId === group.latest.payload.toolCallId
+      )
+      if (exactIndex >= 0) {
+        calls.splice(exactIndex, 1)
+        confirmedToolKeys.add(group.key)
+      }
+    }
+    // Prefer outcome-compatible groups before falling back to sequence-only
+    // correlation. An early failed call must not consume a sibling's success.
+    for (const requireMatchingOutcome of [true, false]) {
+      for (const group of groups) {
+        if (confirmedToolKeys.has(group.key)) continue
+        const inFlight =
+          group.latest.payload.status === 'pending' || group.latest.payload.status === 'in_progress'
+        const candidateIndex = calls.findIndex((call) => {
+          const inWindow = inFlight
+            ? call.event.sequence >= group.first.event.sequence
+            : call.event.sequence <= group.latest.event.sequence
+          if (!inWindow) return false
+          if (!requireMatchingOutcome) return true
+          if (group.latest.payload.status === 'completed') return call.isError === false
+          if (
+            group.latest.payload.status === 'failed' ||
+            group.latest.payload.status === 'cancelled'
+          ) {
+            return call.isError === true
+          }
+          return call.isError !== true
+        })
+        if (candidateIndex >= 0) {
+          calls.splice(candidateIndex, 1)
+          confirmedToolKeys.add(group.key)
+        }
+      }
+    }
+  }
+
+  return {
+    tools: new Map(
+      [...toolGroups.values()].map((group) => [group.latest.event.agentEventId, group])
+    ),
+    confirmedToolKeys,
+    harness: new Map(
+      [...harnessLatest.values()].map((group) => [group.first.event.agentEventId, group])
+    )
+  }
+}
+
+function acpTypedToolName(payload: Extract<AcpProgressPayload, { kind: 'tool' }>): string | null {
+  for (const candidate of [payload.name, payload.title]) {
+    if (candidate === undefined) continue
+    const value = candidate.trim()
+    const stripped = value.startsWith('writellm_')
+      ? value.slice('writellm_'.length)
+      : value.startsWith('writellm:')
+        ? value.slice('writellm:'.length).trim()
+        : null
+    if (stripped === null) continue
+    const parsed = persistedAgentToolNameSchema.safeParse(stripped)
+    if (parsed.success) return parsed.data
+  }
+  return null
+}
+
+function presentNativeTool(group: AcpToolProgressGroup): AgentNativeToolPresentation {
+  const { first, latest, typedToolName } = group
+  const statusLabel = {
+    pending: 'Harness pending',
+    in_progress: 'Harness running',
+    completed: 'Harness reported complete',
+    failed: 'Harness reported failed',
+    cancelled: 'Harness cancelled'
+  }[latest.payload.status]
+  return {
+    eventId: first.event.agentEventId,
+    latestEventId: latest.event.agentEventId,
+    runId: latest.event.agentRunId,
+    toolCallId: latest.payload.toolCallId,
+    label:
+      typedToolName === null
+        ? latest.payload.title || latest.payload.name || 'Harness tool'
+        : humanizeNativeToolName(typedToolName),
+    ...(latest.payload.toolKind === undefined ? {} : { toolKind: latest.payload.toolKind }),
+    typedToolName,
+    status: latest.payload.status,
+    statusLabel,
+    startTimestamp: first.payload.timestamp,
+    durationMs: toolDurationMs(first.payload.timestamp, latest.payload.timestamp)
+  }
+}
+
+function humanizeNativeToolName(name: string): string {
+  const label = name.replaceAll('_', ' ')
+  return label.length === 0 ? 'WriteLLM tool' : `${label[0]?.toLocaleUpperCase()}${label.slice(1)}`
 }
 
 export function toolCallFromEvent(event: AgentEventRecord) {

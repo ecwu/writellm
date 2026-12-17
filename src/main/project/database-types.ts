@@ -272,6 +272,10 @@ export interface AgentSessionTable {
   image_source_id: string | null
   image_model_id: string | null
   thinking_level: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  harness_type: 'pi' | 'acp'
+  harness_agent: 'opencode' | 'codex' | 'claude-code' | 'antigravity' | null
+  acp_session_id: string | null
+  acp_model_selections_json: string
   skill_mode: 'auto' | 'explicit' | 'none'
   skill_id: string | null
   created_at: string
@@ -290,6 +294,9 @@ export interface AgentRunTable {
   model_label: string
   api_id: string
   thinking_level: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  harness_type: 'pi' | 'acp'
+  harness_agent: 'opencode' | 'codex' | 'claude-code' | 'antigravity' | null
+  acp_model_snapshot_json: string | null
   approval_mode: 'manual' | 'section_auto' | 'yolo'
   interaction_mode: 'ask' | 'plan' | 'write'
   model_limits_json: string
@@ -326,6 +333,7 @@ export interface AgentEventTable {
     | 'compaction_started'
     | 'compaction_summary'
     | 'compaction_failed'
+    | 'acp_progress'
   payload_json: string
   model_request_id: string | null
   created_at: string

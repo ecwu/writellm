@@ -87,7 +87,10 @@ export function registerAgentIpc(options: {
   handle(
     agentIpcEndpoints.createSession,
     async (input) => {
-      const selection = input.modelSelection ?? (await options.catalog.snapshot()).defaultSelection
+      const selection =
+        input.harness?.type === 'acp'
+          ? null
+          : (input.modelSelection ?? (await options.catalog.snapshot()).defaultSelection)
       const thinkingLevel =
         selection === null
           ? 'off'
@@ -98,7 +101,13 @@ export function registerAgentIpc(options: {
       // Catalog reads await, so revalidate the session before creating Agent state.
       return options.manager
         .assertMutationSession(input.projectSessionId)
-        .agentSessions.createSession(input.title, undefined, selection, thinkingLevel)
+        .agentSessions.createSession(
+          input.title,
+          undefined,
+          selection,
+          thinkingLevel,
+          input.harness
+        )
     },
     { around: lifecycle('agent.session.create') }
   )
@@ -191,6 +200,35 @@ export function registerAgentIpc(options: {
       return context.agentSessions.setInteractionMode(input.agentSessionId, input.mode)
     },
     { around: lifecycle('agent.session.set_interaction_mode') }
+  )
+  handle(
+    agentIpcEndpoints.setHarness,
+    (input, context) => {
+      return context.agentSessions.setHarness(input.agentSessionId, input.harness)
+    },
+    { around: lifecycle('agent.session.set_harness') }
+  )
+  handle(
+    agentIpcEndpoints.acpModelCatalog,
+    async (input, context) => {
+      const catalog = await context.agentSessions.getAcpModelCatalog(input.agentSessionId)
+      options.manager.assertActiveSession(input.projectSessionId)
+      return catalog
+    },
+    { around: lifecycle('agent.session.acp_model_catalog') }
+  )
+  handle(
+    agentIpcEndpoints.setAcpModelSelection,
+    async (input, context) => {
+      const session = await context.agentSessions.setAcpModelSelection(
+        input.agentSessionId,
+        input.selection,
+        () => options.manager.assertMutationSession(input.projectSessionId)
+      )
+      options.manager.assertMutationSession(input.projectSessionId)
+      return session
+    },
+    { around: lifecycle('agent.session.set_acp_model_selection') }
   )
   handle(
     agentIpcEndpoints.updateWritingTask,
@@ -524,6 +562,9 @@ export function registerAgentIpc(options: {
     IPC_CHANNELS.agentRestoreSession,
     IPC_CHANNELS.agentSetApprovalMode,
     IPC_CHANNELS.agentSetInteractionMode,
+    IPC_CHANNELS.agentSetHarness,
+    IPC_CHANNELS.agentAcpModelCatalog,
+    IPC_CHANNELS.agentSetAcpModelSelection,
     IPC_CHANNELS.agentSetModelSelection,
     IPC_CHANNELS.agentSetThinkingLevel,
     IPC_CHANNELS.agentUpdateWritingTask,

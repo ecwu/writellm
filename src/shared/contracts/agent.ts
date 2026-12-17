@@ -23,7 +23,9 @@ import {
 import { agentModelLimitsSchema, legacyAgentModelLimits } from './agent-model-limits'
 import { agentRuntimeAuthSchema } from './agent-auth'
 import { agentQuickActionIdSchema, agentQuickActionSelectedTextSchema } from './agent-quick-actions'
+import { acpProgressPayloadSchema } from './acp-progress'
 export { agentRuntimeAuthSchema, type AgentRuntimeAuth } from './agent-auth'
+export { acpProgressPayloadSchema, type AcpProgressPayload } from './acp-progress'
 
 export const AGENT_EVENT_SCHEMA_VERSION = 4
 export const AGENT_RUNTIME_VERSION = '1.5.2'
@@ -370,6 +372,13 @@ export const agentModelCallAuthorizationSchema = z
   .strict()
 
 export const agentRuntimeEventSchema = z.discriminatedUnion('type', [
+  z
+    .object({
+      type: z.literal('acp_progress'),
+      modelRequestId: agentModelRequestIdSchema,
+      payload: acpProgressPayloadSchema
+    })
+    .strict(),
   z.object({ type: z.literal('assistant_delta'), delta: z.string().min(1).max(65_536) }).strict(),
   z
     .object({
@@ -530,7 +539,8 @@ export const agentEventTypeSchema = z.enum([
   'run_completed',
   'compaction_started',
   'compaction_summary',
-  'compaction_failed'
+  'compaction_failed',
+  'acp_progress'
 ])
 export const agentModelRetryPayloadSchema = z
   .object({

@@ -246,7 +246,7 @@ export const askUserQuestionSchema = strictObject({
     .regex(/^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/u),
   header: z.string().trim().min(1).max(12),
   question: z.string().trim().min(1).max(1_000),
-  options: z.array(askUserQuestionOptionSchema).min(2).max(4)
+  options: z.array(askUserQuestionOptionSchema).max(4)
 }).superRefine((question, context) => {
   if (new Set(question.options.map((option) => option.label)).size !== question.options.length) {
     context.addIssue({

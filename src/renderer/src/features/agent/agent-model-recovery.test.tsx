@@ -68,6 +68,8 @@ describe('Agent model recovery', () => {
       />
     )
 
+    expect(html).toContain('data-testid="agent-model-recovery"')
+    expect(html).toContain('data-testid="agent-model-selector"')
     expect(html).toContain('Set up an Agent model')
   })
 })

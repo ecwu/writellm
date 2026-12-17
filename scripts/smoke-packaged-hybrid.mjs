@@ -326,7 +326,7 @@ async function runPackagedAppScenarios(resources) {
       const diagnostics = await page.evaluate(() => ({
         url: window.location.href,
         title: document.title,
-        body: document.body?.innerText.slice(0, 500) ?? '',
+        body: document.getElementById('root')?.textContent?.trim().slice(0, 500) ?? '',
         desktopType: typeof window.desktop
       }))
       process.stderr.write(`${JSON.stringify({ packagedStartupDiagnostics: diagnostics })}\n`)

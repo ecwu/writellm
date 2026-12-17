@@ -29,7 +29,8 @@ export default defineConfig({
           'agent-worker': resolve('src/workers/agent-model.ts'),
           'logging-fixture': resolve('src/main/observability/logging-fixture.ts'),
           'index-worker': resolve('src/workers/index-worker.ts'),
-          'background-worker': resolve('src/workers/background-worker.ts')
+          'background-worker': resolve('src/workers/background-worker.ts'),
+          'acp-mcp-stdio': resolve('src/main/acp/mcp-stdio-entry.ts')
         }
       }
     }

@@ -20,6 +20,7 @@ import { AgentAttachmentService } from './attachment-service'
 import { WritingTaskService } from './writing-task-service'
 import { AgentToolDomainError } from './tool-errors'
 import { pendingSkillSnapshot } from './session-event-utils'
+import type { HarnessSelection } from '../../shared/contracts/acp-harness'
 
 export const defaultModelSelection = { presetId: 'custom:fixture', modelId: 'writer' }
 
@@ -223,6 +224,9 @@ export function createService(
     Pick<
       AgentSessionServiceOptions,
       | 'attachments'
+      | 'acpRuntime'
+      | 'acpModels'
+      | 'acpContext'
       | 'agentCatalog'
       | 'contextBuilder'
       | 'log'
@@ -283,8 +287,13 @@ export function createService(
     ...serviceOverrides
   })
   const createSession = service.createSession.bind(service)
-  service.createSession = (title, mode, selection = defaultModelSelection, thinkingLevel) =>
-    createSession(title, mode, selection, thinkingLevel)
+  service.createSession = (
+    title,
+    mode,
+    selection = defaultModelSelection,
+    thinkingLevel,
+    harness?: HarnessSelection
+  ) => createSession(title, mode, selection, thinkingLevel, harness)
   // Most unit cases need a ready fake run. Routing-state cases supply their own
   // router and observe the production pending-on-return behavior directly.
   if (overrides.skillRouter === undefined) {

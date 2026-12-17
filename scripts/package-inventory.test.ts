@@ -26,6 +26,7 @@ const completeInventory = new Set([
   'out/main/background-worker.js',
   'out/main/index-worker.js',
   'out/main/logging-fixture.js',
+  'out/main/acp-mcp-stdio.js',
   'out/preload/index.js',
   'out/renderer/index.html',
   'out/renderer/audio/speech-capture.worklet.js',
@@ -53,6 +54,10 @@ describe('package inventory', () => {
     const missingWorker = new Set(completeInventory)
     missingWorker.delete('out/main/agent-worker.js')
     expect(() => verifyInventoryPaths(missingWorker)).toThrow('agent-worker.js')
+
+    const missingAcpHelper = new Set(completeInventory)
+    missingAcpHelper.delete('out/main/acp-mcp-stdio.js')
+    expect(() => verifyInventoryPaths(missingAcpHelper)).toThrow('acp-mcp-stdio.js')
 
     const missingProvider = new Set(completeInventory)
     missingProvider.delete('node_modules/@google/genai/package.json')

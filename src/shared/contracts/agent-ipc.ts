@@ -30,6 +30,11 @@ import { skillRunSnapshotSchema } from './skills'
 import { agentQuickActionRequestSchema } from './agent-quick-actions'
 import { writingTaskIdSchema, writingTaskStepIdSchema, writingTaskViewSchema } from './writing-task'
 import { askUserAnswersSchema, askUserQuestionSchema } from './agent-tools'
+import {
+  acpModelCatalogSchema,
+  acpModelSelectionSchema,
+  harnessSelectionSchema
+} from './acp-harness'
 
 export const AGENT_EVENT_PAGE_LIMIT = 50
 export const AGENT_EVENT_PAGE_MAX_BYTES = 4 * 1024 * 1024
@@ -79,6 +84,7 @@ export const agentSessionRecordSchema = strictObject({
   approvalMode: agentApprovalModeSchema.default('manual'),
   interactionMode: agentInteractionModeSchema.default('write'),
   workflowState: agentSessionWorkflowStateSchema.default('idle'),
+  harness: harnessSelectionSchema.default({ type: 'pi' }),
   modelSelection: agentModelSelectionSchema.nullable().default(null),
   imageModelSelection: imageModelSelectionSchema.nullable().default(null),
   thinkingLevel: agentThinkingLevelSchema.default('off'),
@@ -97,10 +103,12 @@ export const agentRunRecordSchema = strictObject({
   providerPresetId: z.string().min(1).max(200).nullable().default(null),
   providerLabel: z.string().max(200).default(''),
   modelLabel: z.string().max(500).default(''),
-  api: piApiSchema.default('openai-completions'),
+  api: z.union([piApiSchema, z.literal('acp')]).default('openai-completions'),
   thinkingLevel: agentThinkingLevelSchema.default('off'),
   approvalMode: agentApprovalModeSchema.default('manual'),
   interactionMode: agentInteractionModeSchema.default('write'),
+  harness: harnessSelectionSchema.default({ type: 'pi' }),
+  acpModel: acpModelSelectionSchema.nullable().optional(),
   modelLimits: agentModelLimitsSchema.default({
     contextWindowTokens: 131_072,
     inputLimitTokens: null,
@@ -168,7 +176,8 @@ export const agentListSessionsInputSchema = agentProjectInputSchema.extend({
 export const agentCreateSessionInputSchema = strictObject({
   projectSessionId: projectSessionIdSchema,
   title: z.string().trim().min(1).max(500).default('New conversation'),
-  modelSelection: agentModelSelectionSchema.nullable().optional()
+  modelSelection: agentModelSelectionSchema.nullable().optional(),
+  harness: harnessSelectionSchema.optional()
 })
 export const agentCreateSessionResultSchema = agentSessionRecordSchema
 export const agentForkConversationInputSchema = strictObject({
@@ -186,6 +195,16 @@ export const agentSetInteractionModeInputSchema = agentSessionInputSchema.extend
   mode: agentInteractionModeSchema
 })
 export const agentSetInteractionModeResultSchema = agentSessionRecordSchema
+export const agentSetHarnessInputSchema = agentSessionInputSchema.extend({
+  harness: harnessSelectionSchema
+})
+export const agentSetHarnessResultSchema = agentSessionRecordSchema
+export const agentAcpModelCatalogInputSchema = agentSessionInputSchema
+export const agentAcpModelCatalogResultSchema = acpModelCatalogSchema
+export const agentSetAcpModelSelectionInputSchema = agentSessionInputSchema.extend({
+  selection: acpModelSelectionSchema
+})
+export const agentSetAcpModelSelectionResultSchema = agentSessionRecordSchema
 export const agentSetModelSelectionInputSchema = agentSessionInputSchema.extend({
   selection: agentModelSelectionSchema
 })
@@ -395,7 +414,8 @@ export const agentAnswerUserQuestionInputSchema = strictObject({
   agentSessionId: agentSessionIdSchema,
   agentRunId: agentRunIdSchema,
   toolCallId: z.string().min(1).max(256),
-  answers: askUserAnswersSchema
+  answers: askUserAnswersSchema,
+  action: z.enum(['answer', 'decline']).default('answer')
 })
 export const agentAnswerUserQuestionResultSchema = strictObject({})
 export const agentQueueInputSchema = agentRunInputSchema

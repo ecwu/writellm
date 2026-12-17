@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   Command,
-  CommandEmpty,
+  CommandEmptyOption,
   CommandGroup,
   CommandInput,
   CommandItem,
@@ -85,7 +85,7 @@ export function DefaultModelSelector({
           <Command label='Search models'>
             <CommandInput placeholder='Search models…' />
             <CommandList>
-              <CommandEmpty>No models found.</CommandEmpty>
+              <CommandEmptyOption>No models found.</CommandEmptyOption>
               {groups.map((group) => (
                 <CommandGroup key={group.id} heading={group.label}>
                   {group.models.map((model) => (

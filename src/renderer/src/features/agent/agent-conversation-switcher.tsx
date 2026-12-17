@@ -257,7 +257,9 @@ function ConversationCommandGroup(props: {
                 {session.status === 'active' ? (
                   <>
                     <DropdownMenuItem
-                      disabled={actionBlocked || !session.compatible}
+                      disabled={
+                        actionBlocked || !session.compatible || session.harness.type === 'acp'
+                      }
                       onSelect={() => void props.onRegenerateTitle(session)}
                     >
                       <RotateCcw /> Regenerate title

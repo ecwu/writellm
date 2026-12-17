@@ -1,7 +1,7 @@
 # WriteLLM Current Plan
 
 Status: Release 0.2026.11.2 is public with four platform installers.
-Recorded: 2026-11-17
+Recorded: 2026-12-11
 
 This file owns current delivery state, acceptance gates, and platform gaps.
 [Architecture](architecture.md) owns current system rules. [ADRs](adrs/) own decisions.
@@ -9,6 +9,25 @@ The [tracker](implementation-todo.md) links checkpoints. The [history log](histo
 Historical authorization records do not authorize new work.
 
 ## Current state
+
+The 2026-12-11 ACP conversation correction preserves authentic stage prose before native display and typed tool boundaries, including parallel typed calls and review pauses. Tool-only turns emit no fabricated model prose. A shared Renderer outcome instead derives one concise WriteLLM result from the latest durable proposal run, naming the affected section without duplicating outline/body scopes and distinguishing pending review, actual saved changes, no change, rejection, failure, conflict, undo, and supersession with the remaining action. Pi and ACP deterministic phase projections match, and reopened history retains both narrative and outcome. Final static `check:fast` passes in 3.7s; 2,687 Electron-hosted tests pass in 28.9s and all 59 packaged desktop scenarios pass in 192.8s, all with zero retries. Real OpenCode Plan-to-Write/review/apply passes in 128.4s with visible stage text, collapsed tools, an applied revision, and reopen; configured Codex prompt-only review/apply passes in 12.2s without claiming MCP execution. The final macOS arm64 App passes signature policy and 32,622-entry inventory in 20.7s with renderer `index-Z25J1Zj9.js`. [Correction evidence](history/implementation-log.md#2026-12-11-acp-conversation-narrative-and-outcome-correction) records the red-to-green proof, screenshots, artifact paths, and limits. No installers, commits, non-macOS runtime acceptance, or Claude Code/Antigravity invocation were produced.
+
+The 2026-12-10 ACP presentation and continuation correction removes the separate native activity strip that displaced the full-height timeline into the composer. Native plans, notices, compaction, and unmatched activity now use the existing per-run projection with stable keyboard disclosure. Durable tool results and proposal status determine visible outcomes; early and unmatched failures remain visible. Parallel tool calls share one continuation per model request, including late results and Follow-up/Steer IDs, and queued turns retain their new prompt. Privacy-safe logs proved the repeated `read_section`/`read_writing_skill` failures occurred after successful persistence rather than schema or discovery rejection, so those schemas and recovery paths are unchanged. Static `check:fast` passes in 5.2s and 2,665 Electron-hosted tests pass in 29.7s with zero retries. All 57 packaged desktop scenarios pass in 195.6s with zero retries or skips. The real OpenCode Plan-to-Write/review/apply scenario passes in 134.2s after one separately preserved native-question failure. The final macOS arm64 App passes signature policy and 32,622-entry inventory in 20.4s; [correction evidence](history/implementation-log.md#2026-12-10-acp-presentation-and-continuation-correction) records geometry, safe logs, artifact paths, and remaining limits. No installers, commits, or non-macOS runtime acceptance were produced.
+
+The 2026-12-08 OpenCode correction under amended [ADR 096](adrs/096-optional-acp-harnesses.md) maps every fresh and resumed turn from its snapshotted WriteLLM interaction mode to constrained `writellm-plan` or `writellm-write` native profiles and verifies the advertised current profile before prompting. Exact typed-tool allow rules replace built-in broad native authority; direct ACP `ask_user` display headers are bounded before shared validation. Chat no longer has a persistent native token/cost row; current-run details appear only in the context indicator. Static `check:fast` and 217 focused Electron tests pass. The source Plan-to-Write/review/apply scenario passes in 143.3s; all four packaged OpenCode scenarios pass in 131.5s with zero retries. The same macOS arm64 App produced DMG and ZIP artifacts in a 78.0s package run. [Correction evidence](history/implementation-log.md#2026-12-08-opencode-interaction-mode-and-usage-correction) records artifact hashes, applied synthetic content, failed-attempt diagnoses, and remaining plugin/session-permission limits. No complete Vitest suite or non-macOS runtime acceptance was run for this correction.
+
+Local work under [ADR 096](adrs/096-optional-acp-harnesses.md) adds optional ACP harness selection beside Pi.
+Pi remains the default for new and migrated conversations. ACP adds negotiated model/effort selection,
+ordinary stdio MCP writing tools, images and embedded editor context, durable native progress, commands,
+form elicitation, sequential Follow-up/Steer, shared Writing Skills, and native session lifecycle controls.
+The [source-linked capability matrix](audits/2026-12-08-acp-pi-capability-parity.md) records precise parity,
+protocol sources, adapter versions, and security limits. Static `check:fast` and 2,617 Electron-hosted tests
+pass on macOS arm64. The final unpacked App passes all 56 packaged desktop scenarios in 199.4s, including
+zero-preset Settings accessibility and Pi model recovery. Packaged OpenCode model/effort, manuscript reads,
+and reviewed drafts pass in 16.4s, 25.3s, and 12.4s; Codex passes in 17.5s and 11.2s. Codex MCP permission
+requests provide no verifiable server/tool identity and fail closed before execution. Default `codex-acp`
+discovery still requires an existing executable on PATH. Claude Code and Antigravity were not launched or
+tested. No installers were built by the authorized `package:unpack` acceptance command.
 
 Settings opens on a two-column Overview with one summary per purpose. Each summary shows its configuration status and selected default.
 The Agent summary spans both columns and counts configured sources and enabled models.
@@ -320,6 +339,8 @@ Known open defects:
 
 ## Current authorized work
 
+The user authorizes an optional parallel ACP integration under ADR 096, with OpenCode and Codex live testing only. Claude Code and Antigravity remain integration-only without launch, probes, or provider-specific tests. No adapter installation or Pi fallback is implicit.
+
 The user authorizes updating Pi to 1.5 with the compatible dependencies, then the coupled migrations and failing-test repairs. They are implemented and verified locally.
 
 Approved maintenance: inspect code knots, create an HTML wiring map, and refactor on a new local branch.
@@ -333,7 +354,7 @@ Pushing the tag starts the four-platform build and automatic publication, and aw
 
 ## Deferred
 
-- Renderer decomposition carried from Issue 18, and general service test fixture consolidation (ADR 086).
+- [Issue 18](adrs/086-issue-18-engineering-quality.md) still covers other Renderer views and service tests outside the six suites that share project setup.
 - Dependency follow-ups from the 2026-11-07 migrations under [ADR 056](adrs/056-dependency-security-and-compatibility-refresh.md#2026-11-07-pi-15-electron-45-vite-8-and-katex-018-amendment). Each waits on the stated trigger:
   - KaTeX 0.19: when `@blocknote/math-block` and Mermaid both accept it. Their ranges are ^0.18.9 and ^0.18.
     0.19 reports missing glyphs through `strict`, so the exporters' `strict: 'ignore'` behaviour needs a check.
@@ -342,11 +363,10 @@ Pushing the tag starts the four-platform build and automatic publication, and aw
   - The minimatch advisory in electron-builder's `@electron/universal`: repair it when electron-builder accepts minimatch 11 or later.
   - The BlockNote popover patch: drop it when upstream `GenericPopover` stops reapplying an unchanged reference. Re-port it on every BlockNote update.
   - Biome 2.6: decide whether to enable its Markdown and YAML formatters, which would reformat about 44 documentation and YAML files.
-    Review the two `useDomNodeTextContent` warnings in `e2e/workbench.spec.ts` and `scripts/smoke-packaged-hybrid.mjs`; `textContent` changes what `innerText` returns.
   - PDF math: the PDF export renders KaTeX HTML output but embeds no KaTeX stylesheet. Check printed math and decide between MathML output and an embedded stylesheet.
   - Agent tool preflight: Pi 1.5 validates with pi-schema, while WriteLLM's rejection diagnostic still uses TypeBox.
     When only pi-schema rejects an argument, the model receives the generic blocked-before-dispatch message. Consider building the diagnostic from pi-schema's errors.
-  - Local development Node: this host runs Node 26.13.0, outside the `>=24.21.0 <25` engine range. Electron-hosted tests are unaffected; install Node 24 before relying on system-Node scripts.
+  - This host runs Node 26.14.0, outside the declared `>=24.21.0 <25` range. The test runner uses the Node runtime in Electron.
 - Multiple active projects or primary manuscripts, realtime collaboration, and cloud sync.
 - General external edit synchronization, directory scans, and project-wide watchers.
   ADR 070 permits one explicitly selected bibliography file only.

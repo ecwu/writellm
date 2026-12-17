@@ -38,6 +38,12 @@ import {
   agentSetApprovalModeResultSchema,
   agentSetInteractionModeInputSchema,
   agentSetInteractionModeResultSchema,
+  agentSetHarnessInputSchema,
+  agentSetHarnessResultSchema,
+  agentAcpModelCatalogInputSchema,
+  agentAcpModelCatalogResultSchema,
+  agentSetAcpModelSelectionInputSchema,
+  agentSetAcpModelSelectionResultSchema,
   agentSetModelSelectionInputSchema,
   agentSetImageModelSelectionInputSchema,
   agentSetImageModelSelectionResultSchema,
@@ -162,6 +168,24 @@ export const agentIpcEndpoints = {
     channel: IPC_CHANNELS.agentSetInteractionMode,
     input: agentSetInteractionModeInputSchema,
     output: agentSetInteractionModeResultSchema,
+    session: 'mutation'
+  }),
+  setHarness: defineIpcEndpoint({
+    channel: IPC_CHANNELS.agentSetHarness,
+    input: agentSetHarnessInputSchema,
+    output: agentSetHarnessResultSchema,
+    session: 'mutation'
+  }),
+  acpModelCatalog: defineIpcEndpoint({
+    channel: IPC_CHANNELS.agentAcpModelCatalog,
+    input: agentAcpModelCatalogInputSchema,
+    output: agentAcpModelCatalogResultSchema,
+    session: 'active'
+  }),
+  setAcpModelSelection: defineIpcEndpoint({
+    channel: IPC_CHANNELS.agentSetAcpModelSelection,
+    input: agentSetAcpModelSelectionInputSchema,
+    output: agentSetAcpModelSelectionResultSchema,
     session: 'mutation'
   }),
   setModelSelection: defineIpcEndpoint({

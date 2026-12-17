@@ -63,6 +63,8 @@ import {
 import { ConversationSwitcher } from './agent-conversation-switcher'
 import { EventTimeline } from './agent-event-timeline'
 import { AgentModelEffortPicker } from './agent-model-effort-picker'
+import { AgentAcpModelPicker } from './agent-acp-model-picker'
+import { AgentHarnessPicker } from './agent-harness-picker'
 import { AgentModelRecovery } from './agent-model-recovery'
 import { WritingTaskDialog, WritingTaskProgressDock } from './agent-writing-task'
 import { isSectionProposalOutdated, writingSkillDegradationLabel } from './agent-view-model'
@@ -129,6 +131,12 @@ export function AgentPanelView({
     workflowState,
     conversationLocked,
     canControlTask,
+    acpHarnessSelected,
+    acpModelCatalog,
+    acpModelCatalogLoading,
+    acpModelCatalogError,
+    refreshAcpModelCatalog,
+    setAcpModelSelection,
     modelReady,
     supportedThinkingLevels,
     availableModelPresets,
@@ -145,6 +153,7 @@ export function AgentPanelView({
     setApprovalMode,
     setInteractionMode,
     setImageModelSelection,
+    setHarness,
     setModelSelection,
     setThinkingLevel,
     openSession,
@@ -157,6 +166,7 @@ export function AgentPanelView({
     startRun,
     stopRun,
     answerUserQuestion,
+    declineUserQuestion,
     resumeWritingTask,
     reviseWritingTask,
     queueMessage,
@@ -202,6 +212,7 @@ export function AgentPanelView({
           event.preventDefault()
           if (
             !speech.active &&
+            !acpHarnessSelected &&
             !busy &&
             !activeSessionArchived &&
             activeSession?.compatible !== false
@@ -267,6 +278,11 @@ export function AgentPanelView({
               </DropdownMenuGroup>
             </DropdownMenuContent>
           </DropdownMenu>
+          <AgentHarnessPicker
+            value={activeSession?.harness ?? { type: 'pi' }}
+            disabled={composerSettingsDisabled || activeSessionArchived}
+            onValueChange={setHarness}
+          />
         </header>
         {activeSession?.fork ? (
           <Button
@@ -279,7 +295,7 @@ export function AgentPanelView({
           </Button>
         ) : null}
 
-        <div className='min-h-0 flex-1'>
+        <div className='flex min-h-0 flex-1 flex-col overflow-hidden'>
           {loading ? (
             <Marker role='status' className='p-4'>
               <MarkerIcon>
@@ -328,7 +344,7 @@ export function AgentPanelView({
         ) : null}
 
         <div
-          className='flex min-w-0 shrink-0 flex-col gap-3 border-t px-4 py-3'
+          className='flex min-w-0 shrink-0 flex-col gap-3 border-t bg-background px-4 py-3'
           data-testid='agent-composer'
         >
           <span role='status' aria-live='polite' className='sr-only'>
@@ -343,6 +359,25 @@ export function AgentPanelView({
               : speech.notice}
           </span>
           {speech.error ? <AgentErrorAlert message={speech.error} /> : null}
+          {acpHarnessSelected && acpModelCatalogError !== null ? (
+            <AgentAttentionDock label='ACP model'>
+              <AgentErrorAlert message={acpModelCatalogError} />
+            </AgentAttentionDock>
+          ) : acpHarnessSelected && acpModelCatalog?.selectionStale ? (
+            <Marker role='status'>
+              <MarkerIcon>
+                <AlertCircle className='text-destructive' />
+              </MarkerIcon>
+              <MarkerContent>Saved model or effort is unavailable. Choose another.</MarkerContent>
+            </Marker>
+          ) : acpHarnessSelected && acpModelCatalog === null && acpModelCatalogLoading ? (
+            <Marker role='status'>
+              <MarkerIcon>
+                <Spinner />
+              </MarkerIcon>
+              <MarkerContent>Loading models…</MarkerContent>
+            </Marker>
+          ) : null}
           {error ? (
             <AgentAttentionDock label='Agent error'>
               <AgentErrorAlert message={error} />
@@ -385,6 +420,7 @@ export function AgentPanelView({
                 busy={busy || pendingQuestion.submitting}
                 onSubmit={answerUserQuestion}
                 onStop={stopRun}
+                onDecline={activeSession?.harness.type === 'acp' ? declineUserQuestion : undefined}
               />
             </AgentAttentionDock>
           ) : waitingProposal !== undefined ? (
@@ -477,7 +513,7 @@ export function AgentPanelView({
                 </MarkerContent>
               </Marker>
             </AgentAttentionDock>
-          ) : !modelReady ? (
+          ) : !modelReady && !acpHarnessSelected ? (
             <AgentModelRecovery
               presets={availableModelPresets}
               selection={modelSelection}
@@ -605,7 +641,9 @@ export function AgentPanelView({
                       }
                       rows={2}
                       className='min-h-20 max-h-48 overflow-y-auto [field-sizing:content]'
-                      disabled={busy || choosingSkill || activeSession?.compatible === false}
+                      disabled={
+                        !modelReady || busy || choosingSkill || activeSession?.compatible === false
+                      }
                       onPaste={(event) => {
                         if (speech.active || busy || activeSessionArchived) {
                           event.preventDefault()
@@ -788,19 +826,30 @@ export function AgentPanelView({
                           </div>
                           <div className='ml-auto flex min-w-0 flex-1 items-center justify-end gap-1'>
                             <AgentContextUsageIndicator snapshot={contextSnapshot} />
-                            <AgentModelEffortPicker
-                              presets={availableModelPresets}
-                              selection={modelSelection}
-                              levels={supportedThinkingLevels}
-                              effort={
-                                activeSession?.thinkingLevel ??
-                                providerCatalog.defaultThinkingLevel ??
-                                'medium'
-                              }
-                              disabled={composerSettingsDisabled}
-                              onModelSelect={setModelSelection}
-                              onEffortSelect={setThinkingLevel}
-                            />
+                            {acpHarnessSelected ? (
+                              <AgentAcpModelPicker
+                                catalog={acpModelCatalog}
+                                loading={acpModelCatalogLoading}
+                                error={acpModelCatalogError}
+                                disabled={composerSettingsDisabled || acpModelCatalogLoading}
+                                onSelect={setAcpModelSelection}
+                                onRetry={() => void refreshAcpModelCatalog()}
+                              />
+                            ) : (
+                              <AgentModelEffortPicker
+                                presets={availableModelPresets}
+                                selection={modelSelection}
+                                levels={supportedThinkingLevels}
+                                effort={
+                                  activeSession?.thinkingLevel ??
+                                  providerCatalog.defaultThinkingLevel ??
+                                  'medium'
+                                }
+                                disabled={composerSettingsDisabled}
+                                onModelSelect={setModelSelection}
+                                onEffortSelect={setThinkingLevel}
+                              />
+                            )}
                             <InteractionModePicker
                               value={activeSession?.interactionMode ?? 'write'}
                               disabled={interactionModeSwitchDisabled}
@@ -842,6 +891,7 @@ export function AgentPanelView({
                                 aria-label='Send'
                                 title='Send'
                                 disabled={
+                                  !modelReady ||
                                   busy ||
                                   imageDraft.importing ||
                                   (prompt.trim().length === 0 &&
@@ -913,6 +963,11 @@ export function AgentPanelView({
         contextSnapshot={contextSnapshot}
         availableModelPresets={availableModelPresets}
         modelSelection={modelSelection}
+        acpModelCatalog={acpModelCatalog}
+        acpModelCatalogLoading={acpModelCatalogLoading}
+        acpModelCatalogError={acpModelCatalogError}
+        onAcpModelSelect={setAcpModelSelection}
+        onAcpModelRetry={() => void refreshAcpModelCatalog()}
         thinkingLevel={
           activeSession?.thinkingLevel ?? providerCatalog.defaultThinkingLevel ?? 'medium'
         }

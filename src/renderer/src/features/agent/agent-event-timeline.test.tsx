@@ -1,9 +1,17 @@
 import { presentAgentTool } from './agent-tool-presentation'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import type { AgentPreflightFailure, AgentToolActivity } from './agent-view-model'
+import type {
+  AgentApplicationOutcome,
+  AgentNativeToolPresentation,
+  AgentPreflightFailure,
+  AgentTimelineItem,
+  AgentToolActivity
+} from './agent-view-model'
 import {
+  ActivityGroup,
   AgentDiagnosticDetails,
+  ApplicationOutcomeMessage,
   CompactionFailureMessage,
   PreflightFailureMessage,
   ToolActivityRow
@@ -162,6 +170,114 @@ const failedTool: AgentToolActivity = {
   durationMs: 1,
   stopped: false
 }
+
+const nativeFailure: AgentNativeToolPresentation = {
+  eventId: 'native-event',
+  latestEventId: 'native-result',
+  runId: 'run-1',
+  toolCallId: 'native-1',
+  label: 'Read section',
+  typedToolName: 'read_section',
+  status: 'failed',
+  statusLabel: 'Harness reported failed',
+  startTimestamp: 1,
+  durationMs: 1
+}
+
+function activityItem(
+  tool: AgentNativeToolPresentation,
+  defaultOpen: boolean
+): Extract<AgentTimelineItem, { type: 'activity' }> {
+  return {
+    type: 'activity',
+    id: 'activity-native',
+    runId: 'run-1',
+    tools: [],
+    nativeTools: [tool],
+    status: tool.status === 'failed' ? 'error' : 'complete',
+    summary: 'Harness activity',
+    failedCount: tool.status === 'failed' ? 1 : 0,
+    citations: [],
+    durationMs: 1,
+    defaultOpen
+  }
+}
+
+describe('Native activity groups', () => {
+  it('counts native-only failures in the visible badge and exposes a keyboard trigger', () => {
+    const html = renderToStaticMarkup(<ActivityGroup item={activityItem(nativeFailure, true)} />)
+
+    expect(html).toContain('1 of 1 failed')
+    expect(html).toContain('<button')
+    expect(html).toContain('aria-expanded="true"')
+    expect(html).toContain('data-testid="agent-native-activity-step-native-1"')
+  })
+
+  it('marks an unmatched native submit report as not applied', () => {
+    const html = renderToStaticMarkup(
+      <ActivityGroup
+        item={activityItem(
+          {
+            ...nativeFailure,
+            label: 'Submit section change',
+            typedToolName: 'submit_section_change',
+            status: 'completed',
+            statusLabel: 'Harness reported complete'
+          },
+          true
+        )}
+      />
+    )
+
+    expect(html).toContain('not an applied change')
+  })
+})
+
+describe('Application outcome', () => {
+  const outcome: AgentApplicationOutcome = {
+    kind: 'awaiting_review',
+    scopes: [
+      {
+        kind: 'section',
+        sectionId: '019c6a5c-8d34-7a8e-a602-3d37a52dc432',
+        title: null
+      }
+    ],
+    proposalIds: ['019c6a5c-8d34-7a8e-a602-3d37a52dc426'],
+    savedCount: 0,
+    unappliedCount: 0
+  }
+
+  it('renders attributable pending wording with the resolved section title', () => {
+    const html = renderToStaticMarkup(
+      <ApplicationOutcomeMessage
+        outcome={outcome}
+        sectionTitles={{ '019c6a5c-8d34-7a8e-a602-3d37a52dc432': 'Untitled Section' }}
+      />
+    )
+
+    expect(html).toContain('data-testid="agent-application-outcome"')
+    expect(html).toContain('WriteLLM')
+    expect(html).toContain('Untitled Section')
+    expect(html).toContain('waiting for your review')
+    expect(html).toContain('nothing has been saved')
+    expect(html).toContain('Review the proposal')
+  })
+
+  it('renders a saved result instead of a success badge', () => {
+    const html = renderToStaticMarkup(
+      <ApplicationOutcomeMessage
+        outcome={{ ...outcome, kind: 'applied', savedCount: 1 }}
+        sectionTitles={{ '019c6a5c-8d34-7a8e-a602-3d37a52dc432': 'Untitled Section' }}
+      />
+    )
+
+    expect(html).toContain('WriteLLM saved the reviewed change')
+    expect(html).toContain('No further action is needed.')
+    expect(html).not.toContain('waiting for your review')
+    expect(html).toContain('data-outcome="applied"')
+  })
+})
 
 describe('Agent diagnostics', () => {
   it('keeps the concrete tool message visible and makes safe details expandable', () => {

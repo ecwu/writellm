@@ -110,6 +110,9 @@ export function commitMessageReplacement(
       input.now
     )
   database
+    .prepare('UPDATE agent_sessions SET acp_session_id = NULL WHERE agent_session_id = ?')
+    .run(input.agentSessionId)
+  database
     .prepare(`UPDATE mutation_proposals SET status = 'rejected', decision_at = ?,
     rejected_reason = 'The originating message was edited.', updated_at = ?
     WHERE agent_session_id = ? AND status = 'pending' AND tool_call_event_id IN (

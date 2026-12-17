@@ -1,7 +1,7 @@
 'use client'
 
 import type * as React from 'react'
-import { Command as CommandPrimitive } from 'cmdk'
+import { Command as CommandPrimitive, useCommandState } from 'cmdk'
 import { SearchIcon } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
@@ -102,6 +102,23 @@ function CommandEmpty({ ...props }: React.ComponentProps<typeof CommandPrimitive
   )
 }
 
+/** A listbox-valid empty result for pickers that can have no available options. */
+function CommandEmptyOption({ className, ...props }: React.ComponentProps<'div'>) {
+  const empty = useCommandState((state) => state.filtered.count === 0)
+  if (!empty) return null
+  return (
+    <div
+      data-slot='command-empty'
+      className={cn('py-6 text-center text-sm', className)}
+      {...props}
+      role='option'
+      tabIndex={-1}
+      aria-disabled='true'
+      aria-selected={false}
+    />
+  )
+}
+
 function CommandGroup({
   className,
   ...props
@@ -160,6 +177,7 @@ export {
   CommandInput,
   CommandList,
   CommandEmpty,
+  CommandEmptyOption,
   CommandGroup,
   CommandItem,
   CommandShortcut,

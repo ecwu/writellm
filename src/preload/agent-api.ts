@@ -61,6 +61,15 @@ export const agentApi: DesktopApi['agent'] = {
   async setInteractionMode(input) {
     return invokeIpcEndpoint(ipcRenderer, agentIpcEndpoints.setInteractionMode, input)
   },
+  async setHarness(input) {
+    return invokeIpcEndpoint(ipcRenderer, agentIpcEndpoints.setHarness, input)
+  },
+  async acpModelCatalog(input) {
+    return invokeIpcEndpoint(ipcRenderer, agentIpcEndpoints.acpModelCatalog, input)
+  },
+  async setAcpModelSelection(input) {
+    return invokeIpcEndpoint(ipcRenderer, agentIpcEndpoints.setAcpModelSelection, input)
+  },
   async setModelSelection(input) {
     return invokeIpcEndpoint(ipcRenderer, agentIpcEndpoints.setModelSelection, input)
   },

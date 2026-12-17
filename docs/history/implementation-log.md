@@ -3307,3 +3307,130 @@ All twelve packaged runtime scenarios passed. The first desktop run passed 55 of
 After a Speech test locator correction, the remaining scenario passed on the same App in 7.5 seconds.
 The tested App produced the DMG and ZIP in 59.0 seconds, including checksum verification. Final static checks passed in 3.8 seconds.
 Windows, Linux, and live provider endpoints remain untested.
+
+## 2026-12-07 Optional ACP harnesses
+
+ADR 096 adds optional per-conversation ACP selection beside Pi. Project migration 0051 preserves existing conversations as Pi and snapshots one harness per run. Main retains shared admission, editor snapshots, structured tool authorization, proposal review, cancellation, and stale-session rejection. Prompt-only rewrite actions produce hash-bound reviewed section proposals. Forks preserve harness identity without native session reuse.
+Three DeepSeek max workers implemented the shared contract, desktop picker, and migration; parallel transport/context teams owned their assigned modules. Integration uses `AcpContextDelivery` and `startAcpTurn` directly. `AcpWritingService.createProposal` remains an unused duplicate execution path and is a removal candidate, not a second executor.
+
+Verification on macOS arm64:
+- `check:fast` passed in 5.5 seconds with two pre-existing `innerText` warnings.
+- Complete Electron-hosted Vitest passed 334 files and 2,417 tests in 27.8 seconds with seven conditional skips and no retries. Context/writing, transport, migration/recovery, and all Pi regressions passed.
+- Production build passed in 2.0 seconds.
+- Existing desktop quick-action acceptance passed. The final OpenCode live scenario selected ACP, rewrote an exact selection, created a pending proposal, and applied it in 11.4 seconds. Configured Codex 2.13.0 completed the same flow in 9.7 seconds using the existing repository-cache adapter on PATH. No adapter was installed or downloaded.
+- An intentional empty-PATH discovery check returned `ACP_LAUNCH_FAILED` with installation/PATH guidance and original `ENOENT` in 0.4 seconds.
+
+Limits: OpenCode has no separate ACP system prompt or MCP-over-ACP. Codex MCP permission identity fails before execution, so no live MCP execution is claimed. Default Codex discovery requires an existing adapter on PATH. Claude Code and Antigravity were not launched, probed, or given provider-specific tests. Other platforms and packaged-artifact ACP scenarios remain unverified. No commits were created.
+
+Final integration removed the unused ACP writing adapter and its isolated tests. The existing Main tool handler owns proposal execution.
+
+## 2026-12-08 ACP model selection and packaged acceptance
+
+ACP conversations now persist model and independent effort selections per harness, snapshot them on each run,
+and verify native config options before prompting. Discovery applies the saved model before reading dependent
+effort choices. Missing or stale capabilities block execution without a Pi or harness-default fallback.
+Migration 0053 adds bounded ACP progress while preserving every affected table, trigger, view, and row.
+
+The final UI repair keeps the zero-preset Pi recovery picker and setup action available. A cmdk filtered-count
+empty option gives Settings, Pi, and ACP model lists a valid disabled option only when no results exist; the
+packaged axe and grounded-proposal regressions both pass.
+
+Verification on macOS arm64:
+- `check:fast` passed all five stages in 3.9 seconds. Complete Electron-hosted Vitest passed 350 files and
+  2,617 tests in 32.4 seconds with nine conditional skips and no retries.
+- The unpacked package gate passed in 21.4 seconds with native arm64, signature-policy, and 32,622-entry
+  ASAR/resource inventory checks. The renderer entry is `index-DlI8idrS.js`.
+- The two previously failing packaged accessibility and grounded-proposal scenarios passed together in
+  28.8 seconds. The same App then passed all 56 packaged scenarios in 199.4 seconds with no retries or skips.
+- Live packaged OpenCode and Codex model/effort scenarios passed in 16.4 and 17.5 seconds without retries.
+  Packaged stdio reads and reviewed quick actions also passed. Codex provider usage metadata identifies
+  `gpt-6.2-sol`; native resume metadata alone is not treated as proof of the model that ran.
+
+Limits: verification is macOS arm64 only. No installers, Developer ID signature, notarization, commits, or
+publication were produced. Codex MCP identity still fails closed, and default discovery requires an existing
+adapter on PATH. Claude Code and Antigravity were not launched, probed, or provider-tested.
+
+## 2026-12-08 ACP/Pi parity implementation
+
+ADR 096 expands the optional ACP path with negotiated model and model-dependent effort selection, ordinary stdio MCP through a bundled authenticated byte-forwarder, images and embedded editor context, native usage/plans/tool activity/commands/compaction, form-only elicitation, sequential Follow-up/Steer, shared Writing Skills, and native resume/close lifecycle controls. The [ACP/Pi capability matrix](../audits/2026-12-08-acp-pi-capability-parity.md) links actual Pi entry points, ACP schema and adapter sources, implementation files, and upstream restrictions. Migration 0053 adds non-authoritative `acp_progress` events while preserving original views, triggers, indexes, and dependent tables.
+
+Source acceptance on macOS arm64:
+- `check:fast` passed all five stages with two pre-existing `innerText` warnings.
+- Complete Electron-hosted Vitest passed 350 files and 2,617 tests in 32.4 seconds with nine conditional skips and no retries. ACP protocol, stdio host/server, model, content, queue, elicitation, migration/recovery, and Renderer checks passed.
+- Package inventory requires `out/main/acp-mcp-stdio.js` and passed with 32,622 ASAR entries plus arm64 native modules.
+
+Live synthetic acceptance:
+- OpenCode 2.4.5 completed direct stdio MCP initialize, typed `tools/call`, and Main continuation in 12.5 seconds. Codex ACP 2.13.0 completed MCP initialization but was correctly denied before execution in 9.0 seconds because its permission request has no verifiable server/tool identity.
+- The unpacked App at `dist/macos-arm64/mac-arm64/WriteLLM.app` uses renderer `index-DlI8idrS.js`. Packaged OpenCode model/effort passed in 16.4 seconds and Codex in 17.5 seconds, with completed-run model/effort snapshots and fresh catalogs.
+- Packaged OpenCode manuscript reads used `get_writing_context` and `read_section` through stdio MCP in 25.3 seconds with no proposal and durable `acp_progress`. OpenCode reviewed draft/apply passed in 12.4 seconds; Codex passed in 11.2 seconds without claiming MCP execution.
+
+The first full packaged run passed 76 scenarios with five skipped and exposed two zero-preset model recovery/accessibility defects. After the model owner's repair, both cases passed together in 28.8 seconds. The same App then passed all 56 packaged scenarios in 199.4 seconds with zero retries, skips, or failures. No installers were built by the authorized `package:unpack` command. Windows, Linux, macOS x64, live audio, and other providers remain untested. Claude Code and Antigravity were not launched, probed, or tested. No commits were created.
+
+## 2026-12-08 OpenCode interaction-mode and usage correction
+
+Amended ADR 096 replaces OpenCode's fixed native Plan selection with per-turn constrained profiles.
+Every fresh or resumed turn uses its Main-snapshotted interaction mode, verifies the advertised
+`writellm-plan` or `writellm-write` config value after model/effort selection, and only then prompts.
+The fixed inline profile denies native tools and permits only exact WriteLLM MCP actions plus form
+questions. Two DeepSeek max workers owned the runtime profile and Renderer usage correction; the lead
+integrated mapping, tests, records, live scenarios, and packaging without commits.
+
+Direct ACP `ask_user` display headers are now bounded before shared validation after a live run
+showed an overlong second header aborting clarification. Full question bodies/options and Main
+approval remain unchanged. Chat progress no longer shows a persistent token/cost row; the existing
+context indicator uses only the latest matching run's native size and optional cost, hides stale or
+missing usage, and does not duplicate ACP details in Agent Details.
+
+Verification on macOS arm64:
+- `check:fast` passed all five stages in 3.4s. Eleven focused files passed 217 tests in 3.3s with no
+  retries. The runtime worker separately passed 28 tests and a no-model OpenCode 2.4.5 profile probe.
+- The real source UI scenario passed in 143.3s with zero Playwright retries. Plan retained outline
+  version 1 with zero proposals. Plan-to-Write resumed one conversation as `writellm-write`, then
+  created and applied a typed new-section/body proposal with actual ACP content.
+- All four packaged OpenCode scenarios passed in 131.5s with zero retries: interaction/review/apply,
+  model/effort, stdio reads, and quick-action apply. The packaged synthetic section `OpenCode ACP
+  Connection` has an applied body proposal and agent-linked saved revision.
+- The same App passed signature policy and 32,622-entry inventory and produced installers in 78.0s.
+  Renderer entry: `out/renderer/assets/index-hHdrAEtk.js`. DMG:
+  `dist/macos-arm64/WriteLLM-0.2026.11.2-arm64.dmg`, SHA-256
+  `2de8dd674c06734a06ccc502bd32cdbd7685e0ac97a7e95e6860ca9b218df654`.
+  ZIP: `dist/macos-arm64/WriteLLM-0.2026.11.2-arm64.zip`, SHA-256
+  `c207ccf87aad4958dbd7db6bc8401731cfd0b46aa9daacbd4897a901a70cf974`.
+  Packaged result and screenshot are under `.cache/verification/acp-interaction-mode-packaged/`.
+
+Earlier manual source attempts exposed missing multi-step clarification answers, an overlong direct
+`ask_user` header, an initial update rather than section creation, stale-proposal replacement, and
+an incorrect assumption that approval-only runs always emit usage. The header issue received a
+product fix; the other attempts improved the test's normal-UI handling and assertions. Final runs
+have no Playwright retries. No complete Vitest suite or non-macOS acceptance was run for this
+correction. Codex was not rerun. Claude Code and Antigravity were not launched or tested. OpenCode
+plugins and user MCP processes remain trusted local code outside an OS sandbox; exact tool rules
+hide their other tools. WriteLLM does not set session permissions, and OS/MDM config retains
+precedence. The App/installers are unsigned and not notarized. No commits were created.
+
+## 2026-12-10 ACP presentation and continuation correction
+
+The reported OpenCode screenshot had two independent defects. An unbounded `AcpProgressList` sat above a full-height timeline inside a block wrapper, so the timeline extended into the transparent composer. It also bypassed the accepted per-run presentation and duplicated durable tool activity with non-authoritative native status rows. Native ACP progress now joins the existing timeline projection with stable per-run identity, collapsed successful groups, keyboard disclosure, and bounded Details. Exact-ID then outcome-compatible sequence-window matching removes duplicate native rows, including in-flight submits whose durable proposal settles later, without hiding early or unmatched failures. Proposal lookup is run-scoped because stdio MCP IDs restart at `mcp-call-1` on each turn; pending review and applied state continue to come only from proposal records.
+
+Privacy-safe application logs showed four `read_section` failures and one `read_writing_skill` failure in the reported batch after the corresponding reads had already succeeded and persisted results. The failures were duplicate model-request continuations, not schema or Skill discovery errors. `AcpAgentSessionRuntime` now coalesces each model request's continuation once, reuses the settled authorization for late parallel results, and admits authorized IDs on continuation, Follow-up, and Steer. Queued delivery also updates Main's system prompt for every kind, preventing the new turn's first continuation from reverting to the run-start prompt. Authorized budget and active tool groups advance before each continuation resolves, so the real continuation gate sees the new turn's authorized values. Schemas, Skill discovery, and recovery behavior were not changed. DeepSeek Flash max workers investigated independent slices and reviewed the integration; their final findings added the prompt, same-name failure-ordering, and run-scoped proposal regressions.
+
+Verification on macOS arm64:
+- `check:fast` passed all five stages in 5.2s with the two pre-existing `innerText` warnings. Complete Electron-hosted Vitest passed 351 files and 2,665 tests in 29.7s with nine conditional skips and zero retries.
+- The final unpacked App passed signature policy and 32,622-entry inventory in 20.4s. Renderer entry: `out/renderer/assets/index-xgHegWDV.js`. App: `dist/macos-arm64/mac-arm64/WriteLLM.app`. An earlier 1s wrapper timeout interrupted one build attempt before packaging; the rerun and final build passed.
+- All 57 packaged desktop scenarios passed in 195.6s with zero retries, skips, or failures. The deterministic fake OpenCode scenario uses the real bundled stdio MCP helper with 22 durable calls and 20 native completions. Its final geometry is a 724px viewport with 5,746px of content, `overflow-y: auto`, zero reply/composer overlap, and the composer beginning exactly at the viewport boundary. Four early/orphan failures remain visible and keyboard disclosure passes.
+- Real OpenCode Plan-to-Write/review/apply passed in 134.2s with zero Playwright retries. Eight durable tool calls have no failures and no continuation-authorization failures. The final UI shows only authoritative `Applied` outcomes. A separate earlier attempt stopped on native `question` before Main clarification after five successful reads; its evidence is preserved under `opencode-interaction-failed-question` and was not hidden by product changes.
+
+Evidence is under `.cache/verification/acp-presentation-packaged/`, including package, static, unit, packaged-suite, geometry, final desktop screenshots, and the OpenCode safe summary. Prior installers were preserved under `.cache/verification/acp-presentation-previous-package/`. No installers, commits, tags, pushes, or releases were created. The App is ad-hoc/linker signed with no Team ID and is not notarized. Windows, Linux, macOS x64, other providers, and OpenCode plugin/user-MCP sandboxing remain outside this acceptance. Claude Code and Antigravity were not launched or tested.
+
+## 2026-12-11 ACP conversation narrative and outcome correction
+
+ACP buffered `agent_message_chunk` text until continuation authorization, so prose streamed before a tool became durable after that tool. Both MCP transports skip continuation authorization for review pauses, which also lost the buffered proposal-stage message on reopen. `AcpAgentSessionRuntime` now flushes authentic text once before native display and actual typed-tool boundaries, including parallel calls without display rows, and on review/cancel/finish paths. Thought chunks and replayed native text remain excluded; tool-only turns still emit no assistant message. The shared Renderer derives one WriteLLM-owned outcome from the latest durable proposal run, never tool success. It names resolved section/scope, pending versus actually saved state, no-change/rejected/failed/conflict/undone/superseded outcomes, and remaining action, while coalescing duplicate outline/body scope labels. No Main outcome event, schema, migration, or provider fallback was added.
+
+Old-app red checks proved each defect: early text landed at sequence 20 after the first tool at 14, the proposal-stage message was absent, and a genuine tool-only pending proposal had no application outcome. Final focused coverage passes 17 files and 194 tests, including an explicit Pi/ACP deterministic phase projection. Final static `check:fast` passes all five stages in 3.7s with the two pre-existing `innerText` warnings. Complete Electron-hosted Vitest passes 351 files and 2,687 tests in 28.9s with nine conditional skips and zero retries.
+
+One macOS arm64 unpacked App passed signature policy and the 32,622-entry inventory in 20.7s: `dist/macos-arm64/mac-arm64/WriteLLM.app`, renderer `out/renderer/assets/index-Z25J1Zj9.js`, Electron 45.2.3/ABI 150, arm64 better-sqlite3 and sqlite-vec. All 59 packaged desktop scenarios pass in 192.8s with zero retries, skips, or failures. The deterministic scenarios verify normal scrolled text visibility, collapsed tools, tool-only pending/applied outcomes, required proposal refresh, actual saved revisions, and identical reopen projections. An initial review-driver attempt incorrectly expected direct apply on an outdated reopened proposal; the final driver follows the required refresh and waits for the replacement ID. Only E2E code changed, so the same App remained valid.
+
+Real OpenCode 2.5.1 with `hmsy-relay/kimi-k3.1-pro` completed Plan-to-Write/review/apply in 128.4s with zero Playwright retries. Its visible stage text precedes the corresponding tools, the final section is `OpenCode ACP Connection in WriteLLM`, and the body proposal is `applied` at revision `29fd75ca-0efa-4be3-b54f-d22185ae3324`; collapsed tools and reopen retain the saved outcome. One earlier attempt found durable stage text but failed the test's offscreen visibility probe. Event-ID scrolling corrected that locator, and the failed evidence is preserved under `opencode-interaction-failed-visibility-locator`. Configured Codex ACP 2.13.0 completed its prompt-only reviewed quick action in 12.2s with pending and saved WriteLLM outcomes; no Codex MCP execution is claimed. Claude Code and Antigravity were not launched or tested.
+
+Evidence is under `.cache/verification/acp-conversation-packaged/`, with `narrative-evidence.json`, `tool-only-evidence.json`, reopened screenshots, and `opencode-interaction/interaction-mode-result.json` plus its final screenshot. Gate reports are `.cache/verification/1797016801006-49045-b10e1d32` (final static), `1797009618938-38400-37d4caae` (complete tests), `1797009682418-38890-34eee5e9` (App), `1797011017064-40536-a25635f0` (59 packaged scenarios), `1797016581682-47973-43a07fb8` (real OpenCode), and `1797016736756-48417-e7c17d7a` (Codex). The pnpm wrapper remains 11.17.0 while the project pins 11.28.3, so canonical direct Node entry points were used without changing the pin. No installers, commits, tags, pushes, releases, signing identity, notarization, or non-macOS runtime acceptance were produced.
+

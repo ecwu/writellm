@@ -7,6 +7,7 @@ import {
   type AgentToolActivity
 } from './agent-tool-presentation'
 import {
+  agentApplicationOutcomeText,
   aggregateAgentUsage,
   agentActivityDefaultOpen,
   agentReviewState,
@@ -20,10 +21,12 @@ import {
   findLatestPrompt,
   findToolResult,
   isSectionProposalOutdated,
+  latestAcpContextSnapshot,
   latestAgentContextSnapshot,
   mergeAgentEvents,
   protectTerminalAgentRuns,
   projectAgentPresentation,
+  type AgentApplicationOutcome,
   writingSkillDegradationLabel
 } from './agent-view-model'
 
@@ -409,6 +412,161 @@ describe('Agent renderer view model', () => {
     ).toMatchObject({ used: 15_000, estimated: false })
   })
 
+  it('surfaces cumulative ACP context usage only from the latest matching run', () => {
+    const olderRun = acpRunRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc430', {
+      updatedAt: '2026-07-21T00:00:01.000Z'
+    })
+    const currentRun = acpRunRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc431', {
+      updatedAt: '2026-07-21T00:00:02.000Z'
+    })
+    const events = [
+      acpProgressRecord(1, olderRun.agentRunId, { kind: 'usage', used: 20_000, size: 64_000 }),
+      acpProgressRecord(2, currentRun.agentRunId, {
+        kind: 'usage',
+        used: 53_000,
+        size: 200_000,
+        cost: { amount: 0.42, currency: 'USD' }
+      })
+    ]
+
+    expect(
+      latestAcpContextSnapshot(events, [olderRun, currentRun], {
+        harness: { type: 'acp', agent: 'opencode' },
+        selection: { method: 'model', modelId: 'native-model' }
+      })
+    ).toEqual({
+      agentRunId: currentRun.agentRunId,
+      used: 53_000,
+      estimated: false,
+      contextWindowTokens: 200_000,
+      percent: 26.5,
+      cost: { amount: 0.42, currency: 'USD' }
+    })
+  })
+
+  it('hides inherited, older, and mismatched ACP usage instead of borrowing a context window', () => {
+    const currentRun = acpRunRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc432', {
+      updatedAt: '2026-07-21T00:00:02.000Z'
+    })
+    const olderRun = acpRunRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc433', {
+      updatedAt: '2026-07-21T00:00:01.000Z'
+    })
+    const usage = { kind: 'usage', used: 53_000, size: 200_000 }
+
+    expect(
+      latestAcpContextSnapshot(
+        [
+          acpProgressRecord(1, currentRun.agentRunId, usage, {
+            inheritedFrom: {
+              agentSessionId: base.agentSessionId,
+              agentEventId: '019c6a5c-8d34-7a8e-a602-000000000001'
+            }
+          })
+        ],
+        [currentRun],
+        { harness: { type: 'acp', agent: 'opencode' }, selection: null }
+      )
+    ).toBeNull()
+    expect(
+      latestAcpContextSnapshot(
+        [acpProgressRecord(1, olderRun.agentRunId, usage)],
+        [currentRun, olderRun],
+        { harness: { type: 'acp', agent: 'opencode' }, selection: null }
+      )
+    ).toBeNull()
+    expect(
+      latestAcpContextSnapshot([acpProgressRecord(1, currentRun.agentRunId, usage)], [currentRun], {
+        harness: { type: 'acp', agent: 'codex' },
+        selection: null
+      })
+    ).toBeNull()
+    expect(
+      latestAcpContextSnapshot([acpProgressRecord(1, currentRun.agentRunId, usage)], [currentRun], {
+        harness: { type: 'acp', agent: 'opencode' },
+        selection: { method: 'model', modelId: 'other-model' }
+      })
+    ).toBeNull()
+    expect(
+      latestAcpContextSnapshot([acpProgressRecord(1, currentRun.agentRunId, usage)], [currentRun], {
+        harness: { type: 'acp', agent: 'opencode' },
+        selection: null,
+        selectionStale: true
+      })
+    ).toBeNull()
+    expect(
+      latestAcpContextSnapshot(
+        [acpProgressRecord(1, currentRun.agentRunId, { kind: 'usage', used: 5, size: 0 })],
+        [currentRun],
+        { harness: { type: 'acp', agent: 'opencode' }, selection: null }
+      )
+    ).toBeNull()
+    expect(
+      latestAcpContextSnapshot(
+        [],
+        [currentRun, { ...runRecord('completed'), updatedAt: '2026-07-21T00:00:03.000Z' }],
+        {
+          harness: { type: 'acp', agent: 'opencode' },
+          selection: null
+        }
+      )
+    ).toBeNull()
+  })
+
+  it('preserves an optional ACP cost in its native currency', () => {
+    const run = acpRunRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc434')
+
+    const snapshot = latestAcpContextSnapshot(
+      [
+        acpProgressRecord(1, run.agentRunId, {
+          kind: 'usage',
+          used: 1_000,
+          size: 8_000,
+          cost: { amount: 98.7654321, currency: 'EUR' }
+        })
+      ],
+      [run],
+      { harness: { type: 'acp', agent: 'opencode' }, selection: null }
+    )
+
+    expect(snapshot?.cost).toEqual({ amount: 98.7654321, currency: 'EUR' })
+    expect(snapshot).toMatchObject({ contextWindowTokens: 8_000, percent: 12.5 })
+  })
+
+  it('keeps Pi context usage on Pi assistant metadata instead of ACP usage events', () => {
+    const piRun = { ...runRecord('completed'), providerPresetId: 'writer-preset' }
+    const event = assistantRecord(1, 'Done.')
+    event.payload = {
+      ...event.payload,
+      metadata: {
+        ...(event.payload.metadata as Record<string, unknown>),
+        contextTokensUsed: 115_000,
+        contextTokensEstimated: false
+      }
+    }
+    const acpUsage = acpProgressRecord(1, base.agentRunId, {
+      kind: 'usage',
+      used: 1_000,
+      size: 2_000
+    })
+
+    expect(
+      latestAgentContextSnapshot([event, acpUsage], [piRun], {
+        presetId: 'writer-preset',
+        modelId: 'writer'
+      })
+    ).toMatchObject({
+      agentRunId: base.agentRunId,
+      used: 115_000,
+      contextWindowTokens: 131_072
+    })
+    expect(
+      latestAgentContextSnapshot([acpUsage], [piRun], {
+        presetId: 'writer-preset',
+        modelId: 'writer'
+      })
+    ).toBeNull()
+  })
+
   it('includes bounded historical SkillRouter usage without double-counting Agent messages', () => {
     const run = {
       ...runRecord('completed'),
@@ -594,6 +752,414 @@ describe('Agent renderer view model', () => {
     expect(agentActivityDefaultOpen('partial')).toBe(true)
     expect(agentActivityDefaultOpen('error')).toBe(true)
     expect(agentActivityDefaultOpen('stopped')).toBe(true)
+  })
+
+  it('deduplicates native ACP tool updates against authoritative typed activity', () => {
+    const run = acpRunRecord(base.agentRunId)
+    const events = [
+      acpProgressRecord(1, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'native-read',
+        title: 'writellm_read_outline',
+        name: 'writellm_read_outline',
+        status: 'pending'
+      }),
+      toolCallRecord(2, 'typed-read', 'read_outline'),
+      acpProgressRecord(3, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'native-read',
+        title: 'writellm_read_outline',
+        name: 'writellm_read_outline',
+        status: 'in_progress'
+      }),
+      toolResultRecord(4, 'typed-read', 'read_outline'),
+      acpProgressRecord(5, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'native-read',
+        title: 'writellm_read_outline',
+        name: 'writellm_read_outline',
+        status: 'failed'
+      }),
+      assistantRecord(6, 'The authoritative read completed.')
+    ]
+
+    const presentation = projectAgentPresentation({ events, runs: [run] })
+    expect(presentation.timeline).toHaveLength(2)
+    expect(presentation.timeline[0]).toMatchObject({
+      type: 'activity',
+      status: 'complete',
+      defaultOpen: false,
+      tools: [{ call: { toolCallId: 'typed-read' }, status: 'complete' }],
+      nativeTools: []
+    })
+    expect(presentation.historicalDiagnostics.map((event) => event.sequence)).toEqual([5])
+  })
+
+  it('pairs repeated same-name ACP tools one-for-one with durable calls', () => {
+    const run = acpRunRecord(base.agentRunId)
+    const native = (sequence: number, toolCallId: string, status: string) =>
+      acpProgressRecord(sequence, base.agentRunId, {
+        kind: 'tool',
+        toolCallId,
+        title: 'writellm_read_section',
+        name: 'writellm_read_section',
+        status
+      })
+    const events = [
+      native(1, 'native-one', 'pending'),
+      native(2, 'native-two', 'pending'),
+      toolCallRecord(3, 'typed-one', 'read_section'),
+      toolCallRecord(4, 'typed-two', 'read_section'),
+      toolResultRecord(5, 'typed-one', 'read_section'),
+      toolResultRecord(6, 'typed-two', 'read_section'),
+      native(7, 'native-one', 'failed'),
+      native(8, 'native-two', 'completed')
+    ]
+
+    const presentation = projectAgentPresentation({ events, runs: [run] })
+    expect(presentation.timeline).toHaveLength(1)
+    expect(presentation.timeline[0]).toMatchObject({
+      type: 'activity',
+      status: 'complete',
+      tools: [{}, {}],
+      nativeTools: []
+    })
+  })
+
+  it('does not let an early failure consume a same-name sibling success', () => {
+    const run = acpRunRecord(base.agentRunId)
+    const native = (sequence: number, toolCallId: string, status: string) =>
+      acpProgressRecord(sequence, base.agentRunId, {
+        kind: 'tool',
+        toolCallId,
+        title: 'writellm_read_section',
+        name: 'writellm_read_section',
+        status
+      })
+    const events = [
+      native(1, 'pre-dispatch-failure', 'pending'),
+      native(2, 'successful-sibling', 'pending'),
+      toolCallRecord(3, 'durable-success', 'read_section'),
+      toolResultRecord(4, 'durable-success', 'read_section'),
+      native(5, 'pre-dispatch-failure', 'failed'),
+      native(6, 'successful-sibling', 'completed')
+    ]
+
+    const presentation = projectAgentPresentation({ events, runs: [run] })
+    expect(presentation.timeline).toHaveLength(1)
+    expect(presentation.timeline[0]).toMatchObject({
+      type: 'activity',
+      status: 'partial',
+      failedCount: 1,
+      tools: [{ call: { toolCallId: 'durable-success' }, status: 'complete' }],
+      nativeTools: [{ toolCallId: 'pre-dispatch-failure', status: 'failed' }]
+    })
+  })
+
+  it('deduplicates an exact native and durable tool-call ID before sequence fallback', () => {
+    const run = acpRunRecord(base.agentRunId)
+    const events = [
+      toolCallRecord(1, 'shared-call-id', 'read_section'),
+      toolResultRecord(2, 'shared-call-id', 'read_section'),
+      acpProgressRecord(3, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'shared-call-id',
+        title: 'writellm_read_section',
+        name: 'writellm_read_section',
+        status: 'completed'
+      })
+    ]
+
+    const presentation = projectAgentPresentation({ events, runs: [run] })
+    expect(presentation.timeline[0]).toMatchObject({
+      type: 'activity',
+      status: 'complete',
+      tools: [{ call: { toolCallId: 'shared-call-id' } }],
+      nativeTools: []
+    })
+  })
+
+  it('keeps an unmatched native WriteLLM failure visible as display-only activity', () => {
+    const run = acpRunRecord(base.agentRunId)
+    const events = [
+      acpProgressRecord(1, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'native-only',
+        title: 'writellm_read_section',
+        name: 'writellm_read_section',
+        status: 'pending'
+      }),
+      acpProgressRecord(2, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'native-only',
+        title: 'writellm_read_section',
+        name: 'writellm_read_section',
+        status: 'failed'
+      })
+    ]
+
+    const presentation = projectAgentPresentation({ events, runs: [run] })
+    expect(presentation.timeline[0]).toMatchObject({
+      type: 'activity',
+      status: 'error',
+      defaultOpen: true,
+      failedCount: 1,
+      tools: [],
+      nativeTools: [
+        {
+          toolCallId: 'native-only',
+          label: 'Read section',
+          status: 'failed',
+          typedToolName: 'read_section'
+        }
+      ]
+    })
+  })
+
+  it('does not equate native submit completion with proposal application', () => {
+    const run = acpRunRecord(base.agentRunId)
+    const pending = proposalRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc426', null, 'pending')
+    const events = [
+      acpProgressRecord(1, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'native-submit',
+        title: 'writellm_submit_section_change',
+        name: 'writellm_submit_section_change',
+        status: 'pending'
+      }),
+      toolCallRecord(2, 'proposal-chain', 'submit_section_change'),
+      toolResultRecord(3, 'proposal-chain', 'submit_section_change'),
+      acpProgressRecord(4, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'native-submit',
+        title: 'writellm_submit_section_change',
+        name: 'writellm_submit_section_change',
+        status: 'completed'
+      })
+    ]
+
+    const presentation = projectAgentPresentation({ events, runs: [run], proposals: [pending] })
+    expect(presentation.timeline).toHaveLength(1)
+    expect(presentation.timeline[0]).toMatchObject({
+      type: 'change',
+      pending: true,
+      defaultOpen: true,
+      proposal: { proposalId: pending.proposalId, status: 'pending' }
+    })
+  })
+
+  it('keeps an applied proposal settled and collapsed without a duplicate native submit row', () => {
+    const run = acpRunRecord(base.agentRunId)
+    const applied = proposalRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc426', null, 'applied')
+    const events = [
+      acpProgressRecord(1, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'native-submit',
+        title: 'writellm_submit_section_change',
+        name: 'writellm_submit_section_change',
+        status: 'pending'
+      }),
+      toolCallRecord(2, 'proposal-chain', 'submit_section_change'),
+      toolResultRecord(3, 'proposal-chain', 'submit_section_change'),
+      acpProgressRecord(4, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'native-submit',
+        title: 'writellm_submit_section_change',
+        name: 'writellm_submit_section_change',
+        status: 'completed'
+      })
+    ]
+
+    const presentation = projectAgentPresentation({ events, runs: [run], proposals: [applied] })
+    expect(presentation.timeline).toHaveLength(1)
+    expect(presentation.timeline[0]).toMatchObject({
+      type: 'change',
+      pending: false,
+      defaultOpen: false,
+      proposal: { proposalId: applied.proposalId, status: 'applied' }
+    })
+  })
+
+  it('suppresses an in-flight native submit after its durable proposal settles', () => {
+    const run = acpRunRecord(base.agentRunId)
+    const applied = {
+      ...proposalRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc426', null, 'applied'),
+      agentToolCallId: 'mcp-call-1'
+    }
+    const events = [
+      acpProgressRecord(1, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'native-submit-pending',
+        title: 'writellm_submit_section_change',
+        name: 'writellm_submit_section_change',
+        status: 'pending'
+      }),
+      toolCallRecord(2, 'mcp-call-1', 'submit_section_change'),
+      toolResultRecord(3, 'mcp-call-1', 'submit_section_change')
+    ]
+
+    const presentation = projectAgentPresentation({ events, runs: [run], proposals: [applied] })
+    expect(presentation.timeline).toHaveLength(1)
+    expect(presentation.timeline[0]).toMatchObject({
+      type: 'change',
+      pending: false,
+      defaultOpen: false,
+      proposal: { status: 'applied' }
+    })
+  })
+
+  it('looks proposals up by run and tool call when ACP IDs repeat across turns', () => {
+    const firstRunId = '019c6a5c-8d34-7a8e-a602-3d37a52dc440'
+    const secondRunId = '019c6a5c-8d34-7a8e-a602-3d37a52dc441'
+    const first = proposalRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc426', null, 'applied')
+    const second = proposalRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc427', null, 'pending')
+    const firstProposal = {
+      ...first,
+      agentRunId: firstRunId,
+      agentToolCallId: 'mcp-call-1',
+      payload: {
+        ...first.payload,
+        preview: { ...first.payload.preview, summary: 'First turn applied' }
+      }
+    }
+    const secondProposal = {
+      ...second,
+      agentRunId: secondRunId,
+      agentToolCallId: 'mcp-call-1',
+      payload: {
+        ...second.payload,
+        preview: { ...second.payload.preview, summary: 'Second turn pending' }
+      }
+    }
+    const events = [
+      { ...toolCallRecord(1, 'mcp-call-1', 'submit_section_change'), agentRunId: firstRunId },
+      { ...toolResultRecord(2, 'mcp-call-1', 'submit_section_change'), agentRunId: firstRunId },
+      { ...toolCallRecord(3, 'mcp-call-1', 'submit_section_change'), agentRunId: secondRunId },
+      { ...toolResultRecord(4, 'mcp-call-1', 'submit_section_change'), agentRunId: secondRunId }
+    ]
+
+    const presentation = projectAgentPresentation({
+      events,
+      runs: [acpRunRecord(firstRunId), acpRunRecord(secondRunId)],
+      proposals: [firstProposal, secondProposal]
+    })
+    expect(presentation.timeline).toMatchObject([
+      {
+        type: 'change',
+        runId: firstRunId,
+        pending: false,
+        defaultOpen: false,
+        summary: 'First turn applied',
+        proposal: { status: 'applied' }
+      },
+      {
+        type: 'change',
+        runId: secondRunId,
+        pending: true,
+        defaultOpen: true,
+        summary: 'Second turn pending',
+        proposal: { status: 'pending' }
+      }
+    ])
+  })
+
+  it('places native plans, notices, and compaction in their run timeline without usage rows', () => {
+    const run = acpRunRecord(base.agentRunId)
+    const events = [
+      acpProgressRecord(1, base.agentRunId, {
+        kind: 'plan',
+        planId: 'plan-1',
+        operation: 'replace',
+        entries: [{ content: 'Inspect the draft', status: 'in_progress' }]
+      }),
+      acpProgressRecord(2, base.agentRunId, { kind: 'usage', used: 10, size: 100 }),
+      acpProgressRecord(3, base.agentRunId, {
+        kind: 'notice',
+        severity: 'warning',
+        title: 'Harness warning'
+      }),
+      acpProgressRecord(4, base.agentRunId, {
+        kind: 'compaction',
+        compactionId: 'compact-1',
+        status: 'completed',
+        summary: 'Earlier harness context summarized.'
+      })
+    ]
+
+    const presentation = projectAgentPresentation({ events, runs: [run] })
+    expect(presentation.timeline).toMatchObject([
+      { type: 'notice', kind: 'harness', runId: base.agentRunId, payload: { kind: 'plan' } },
+      { type: 'notice', kind: 'harness', runId: base.agentRunId, payload: { kind: 'notice' } },
+      {
+        type: 'compaction',
+        state: 'harness',
+        runId: base.agentRunId,
+        payload: { kind: 'compaction', status: 'completed' }
+      }
+    ])
+    expect(presentation.timeline.some((item) => item.runId !== base.agentRunId)).toBe(false)
+  })
+
+  it('does not hide an early native failure behind a later same-name durable success', () => {
+    const run = acpRunRecord(base.agentRunId)
+    const events = [
+      acpProgressRecord(1, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'failed-before-dispatch',
+        title: 'writellm_read_section',
+        name: 'writellm_read_section',
+        status: 'failed'
+      }),
+      toolCallRecord(2, 'later-success', 'read_section'),
+      toolResultRecord(3, 'later-success', 'read_section'),
+      acpProgressRecord(4, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'completed-native',
+        title: 'writellm_read_section',
+        name: 'writellm_read_section',
+        status: 'completed'
+      })
+    ]
+
+    const presentation = projectAgentPresentation({ events, runs: [run] })
+    expect(presentation.timeline).toHaveLength(1)
+    expect(presentation.timeline[0]).toMatchObject({
+      type: 'activity',
+      status: 'partial',
+      failedCount: 1,
+      tools: [{ call: { toolCallId: 'later-success' }, status: 'complete' }],
+      nativeTools: [{ toolCallId: 'failed-before-dispatch', status: 'failed' }]
+    })
+  })
+
+  it('keeps plan position and identity stable while projecting the latest entries', () => {
+    const run = acpRunRecord(base.agentRunId)
+    const events = [
+      acpProgressRecord(1, base.agentRunId, {
+        kind: 'plan',
+        planId: 'plan-stable',
+        operation: 'replace',
+        entries: [{ content: 'Inspect', status: 'in_progress' }]
+      }),
+      assistantRecord(2, 'Narrative between plan updates.'),
+      acpProgressRecord(3, base.agentRunId, {
+        kind: 'plan',
+        planId: 'plan-stable',
+        operation: 'update',
+        entries: [
+          { content: 'Inspect', status: 'completed' },
+          { content: 'Draft', status: 'in_progress' }
+        ]
+      })
+    ]
+
+    const presentation = projectAgentPresentation({ events, runs: [run] })
+    expect(presentation.timeline.map((item) => item.type)).toEqual(['notice', 'message'])
+    expect(presentation.timeline[0]).toMatchObject({
+      kind: 'harness',
+      id: `acp-plan-${base.agentRunId}-plan-stable`,
+      payload: { kind: 'plan', entries: [{}, {}] }
+    })
   })
 
   it('projects ask_user as a dedicated question record and hides its duplicate answer event', () => {
@@ -967,6 +1533,7 @@ describe('Agent renderer view model', () => {
       approvalMode: 'manual',
       interactionMode: 'write',
       thinkingLevel: 'off',
+      harness: { type: 'pi' },
       modelLimits: {
         contextWindowTokens: 131_072,
         inputLimitTokens: null,
@@ -1414,6 +1981,305 @@ describe('Agent renderer view model', () => {
   })
 })
 
+describe('Agent application outcomes', () => {
+  const sectionId = '019c6a5c-8d34-7a8e-a602-3d37a52dc432'
+  const sectionTitles = { [sectionId]: 'Untitled Section' }
+
+  it('only synthesizes a result when a durable proposal exists', () => {
+    const presentation = projectAgentPresentation({
+      events: [assistantRecord(1, 'Just an answer.')]
+    })
+    expect(presentation.applicationOutcome).toBeNull()
+  })
+
+  it('explains a tool-only pending proposal with attributable review wording', () => {
+    const pending = proposalRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc426', null, 'pending')
+    const presentation = projectAgentPresentation({
+      events: [
+        toolCallRecord(1, 'proposal-chain', 'submit_section_change'),
+        toolResultRecord(2, 'proposal-chain', 'submit_section_change')
+      ],
+      proposals: [pending]
+    })
+
+    expect(
+      presentation.timeline.some((item) => item.type === 'message' && item.role === 'assistant')
+    ).toBe(false)
+    expect(presentation.applicationOutcome).toMatchObject({
+      kind: 'awaiting_review',
+      proposalIds: [pending.proposalId],
+      savedCount: 0
+    })
+    const outcome = presentation.applicationOutcome
+    if (outcome === null) throw new Error('Expected an application outcome')
+    const text = agentApplicationOutcomeText(outcome, sectionTitles)
+    expect(text.message).toContain('WriteLLM')
+    expect(text.message).toContain('Untitled Section')
+    expect(text.message).toMatch(/waiting for your review/i)
+    expect(text.message).toContain('nothing has been saved')
+    expect(text.remainingAction).toContain('Review the proposal')
+  })
+
+  it('reports a saved change after review and keeps authentic assistant text intact', () => {
+    const pending = proposalRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc426', null, 'pending')
+    const applied = {
+      ...pending,
+      status: 'applied' as const,
+      appliedRevisionId: '019c6a5c-8d34-7a8e-a602-3d37a52dc499'
+    }
+    const events = [
+      assistantRecord(1, 'I prepared a paragraph for review.'),
+      toolCallRecord(2, 'proposal-chain', 'submit_section_change'),
+      toolResultRecord(3, 'proposal-chain', 'submit_section_change'),
+      assistantRecord(4, 'The draft is ready for your review.')
+    ]
+
+    const pendingPresentation = projectAgentPresentation({ events, proposals: [pending] })
+    const pendingOutcome = pendingPresentation.applicationOutcome
+    if (pendingOutcome === null) throw new Error('Expected a pending outcome')
+    expect(pendingOutcome.kind).toBe('awaiting_review')
+    expect(
+      pendingPresentation.timeline
+        .filter((item) => item.type === 'message' && item.role === 'assistant')
+        .map((item) => (item.type === 'message' ? item.payload.content : ''))
+    ).toEqual(['I prepared a paragraph for review.', 'The draft is ready for your review.'])
+
+    const appliedPresentation = projectAgentPresentation({ events, proposals: [applied] })
+    const appliedOutcome = appliedPresentation.applicationOutcome
+    if (appliedOutcome === null) throw new Error('Expected an applied outcome')
+    expect(appliedOutcome.kind).toBe('applied')
+    expect(appliedOutcome.savedCount).toBe(1)
+    expect(agentApplicationOutcomeText(appliedOutcome, sectionTitles)).toEqual({
+      message: 'WriteLLM saved the reviewed change to section “Untitled Section”.',
+      remainingAction: 'No further action is needed.'
+    })
+    expect(appliedPresentation.applicationOutcome).toEqual(
+      projectAgentPresentation({ events, proposals: [applied] }).applicationOutcome
+    )
+  })
+
+  it.each([
+    ['pending', 'awaiting_review'],
+    ['generating', 'generating'],
+    ['applied', 'applied'],
+    ['approved', 'applied'],
+    ['satisfied', 'no_change'],
+    ['rejected', 'rejected'],
+    ['failed', 'failed'],
+    ['conflicted', 'conflict'],
+    ['undone', 'undone'],
+    ['superseded', 'superseded']
+  ] as const)(
+    'derives %s from durable proposal status without inventing success',
+    (status, kind) => {
+      const presentation = projectAgentPresentation({
+        events: [],
+        proposals: [
+          {
+            ...proposalRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc426', null, 'pending'),
+            status
+          }
+        ]
+      })
+      expect(presentation.applicationOutcome).toMatchObject({ kind })
+      const outcome = presentation.applicationOutcome
+      if (outcome === null) throw new Error('Expected an application outcome')
+      const text = agentApplicationOutcomeText(outcome, sectionTitles)
+      expect(text.message).toContain('WriteLLM')
+      expect(text.message).toContain('Untitled Section')
+      if (kind === 'awaiting_review') {
+        expect(text.message).toMatch(/waiting for your review/i)
+        expect(text.message).toContain('nothing has been saved')
+      } else if (kind === 'generating') {
+        expect(text.message).toContain('generating an image')
+      } else if (kind === 'applied') {
+        expect(text.message).toContain('saved the reviewed change')
+      } else if (kind === 'no_change') {
+        expect(text.message).toContain('nothing new was saved')
+      } else if (kind === 'undone') {
+        expect(text.message).toContain('reverted')
+      } else if (kind === 'superseded') {
+        expect(text.message).toContain('replaced by a newer proposal')
+      } else {
+        expect(text.message).toContain('nothing was saved')
+      }
+    }
+  )
+
+  it('names a created section from the durable outline preview before it exists', () => {
+    const outline = {
+      ...proposalRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc426', null, 'pending'),
+      kind: 'outline_patch' as const,
+      payload: {
+        schemaVersion: 1 as const,
+        kind: 'outline_patch' as const,
+        mutation: {
+          schemaVersion: 1 as const,
+          manuscriptId: '019c6a5c-8d34-7a8e-a602-3d37a52dc499',
+          baseOutlineVersion: 1,
+          operations: [],
+          citationIds: []
+        },
+        preview: {
+          summary: 'Add a section',
+          affectedSectionIds: [],
+          beforeText: '',
+          afterText: '',
+          beforeTextTruncated: false,
+          afterTextTruncated: false,
+          citedSources: [],
+          presentation: {
+            schemaVersion: 1 as const,
+            kind: 'outline_operations' as const,
+            operations: [
+              {
+                type: 'create' as const,
+                section: {
+                  sectionId: '019c6a5c-8d34-7a8e-a602-3d37a52dc488',
+                  title: 'ACP Connection',
+                  location: { parentSectionId: null, parentTitle: null, position: 0 },
+                  objective: { text: null, truncated: false },
+                  status: 'planned' as const
+                }
+              }
+            ]
+          }
+        },
+        provenance: {
+          modelRequestId: '019c6a5c-8d34-7a8e-a602-3d37a52dc434',
+          citedSources: []
+        }
+      }
+    } satisfies MutationProposalRecord
+    const outcome = projectAgentPresentation({
+      events: [],
+      proposals: [outline]
+    }).applicationOutcome
+    if (outcome === null) throw new Error('Expected an application outcome')
+    const text = agentApplicationOutcomeText(outcome, {})
+    expect(text.message).toContain('the new section “ACP Connection”')
+    expect(text.message).toMatch(/waiting for your review/i)
+  })
+
+  it('does not repeat a created section whose body was saved in the same run', () => {
+    const outcome: AgentApplicationOutcome = {
+      kind: 'applied',
+      scopes: [
+        { kind: 'outline', title: 'ACP Connection', created: true },
+        { kind: 'section', sectionId, title: null }
+      ],
+      proposalIds: ['019c6a5c-8d34-7a8e-a602-3d37a52dc426', '019c6a5c-8d34-7a8e-a602-3d37a52dc427'],
+      savedCount: 2,
+      unappliedCount: 0
+    }
+    const text = agentApplicationOutcomeText(outcome, {
+      [sectionId]: 'ACP Connection'
+    })
+    expect(text.message).toBe('WriteLLM saved the reviewed change to section “ACP Connection”.')
+    expect(text.message.match(/ACP Connection/gu)).toHaveLength(1)
+  })
+
+  it('projects identical Pi and ACP narrative phases and durable outcomes', () => {
+    const pending = proposalRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc426', null, 'pending')
+    const piEvents = [
+      assistantRecord(1, 'I will inspect the outline.'),
+      toolCallRecord(2, 'read-outline', 'read_outline'),
+      toolResultRecord(3, 'read-outline', 'read_outline'),
+      assistantRecord(4, 'The proposal is ready for review.'),
+      toolCallRecord(5, 'proposal-chain', 'submit_section_change'),
+      toolResultRecord(6, 'proposal-chain', 'submit_section_change'),
+      assistantRecord(7, 'Review the proposed paragraph when ready.')
+    ]
+    const acpEvents = [
+      assistantRecord(1, 'I will inspect the outline.'),
+      acpProgressRecord(2, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'read-outline',
+        title: 'writellm_read_outline',
+        name: 'writellm_read_outline',
+        status: 'pending'
+      }),
+      toolCallRecord(3, 'read-outline', 'read_outline'),
+      toolResultRecord(4, 'read-outline', 'read_outline'),
+      acpProgressRecord(5, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'read-outline',
+        title: 'writellm_read_outline',
+        name: 'writellm_read_outline',
+        status: 'completed'
+      }),
+      assistantRecord(6, 'The proposal is ready for review.'),
+      acpProgressRecord(7, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'proposal-chain',
+        title: 'writellm_submit_section_change',
+        name: 'writellm_submit_section_change',
+        status: 'pending'
+      }),
+      toolCallRecord(8, 'proposal-chain', 'submit_section_change'),
+      toolResultRecord(9, 'proposal-chain', 'submit_section_change'),
+      acpProgressRecord(10, base.agentRunId, {
+        kind: 'tool',
+        toolCallId: 'proposal-chain',
+        title: 'writellm_submit_section_change',
+        name: 'writellm_submit_section_change',
+        status: 'completed'
+      }),
+      assistantRecord(11, 'Review the proposed paragraph when ready.')
+    ]
+    const pi = projectAgentPresentation({
+      events: piEvents,
+      runs: [runRecord('completed')],
+      proposals: [pending]
+    })
+    const acp = projectAgentPresentation({
+      events: acpEvents,
+      runs: [acpRunRecord(base.agentRunId)],
+      proposals: [pending]
+    })
+    const simplify = (presentation: ReturnType<typeof projectAgentPresentation>) =>
+      presentation.timeline.map((item) => {
+        if (item.type === 'message') return `${item.type}:${item.role}:${item.payload.content}`
+        if (item.type === 'activity') {
+          return `${item.type}:${item.summary}:${item.defaultOpen ? 'open' : 'closed'}`
+        }
+        if (item.type === 'change') {
+          return `${item.type}:${item.proposal?.status ?? 'missing'}:${item.defaultOpen ? 'open' : 'closed'}`
+        }
+        return item.type
+      })
+    expect(simplify(acp)).toEqual(simplify(pi))
+    expect(simplify(pi)).toEqual([
+      'message:assistant:I will inspect the outline.',
+      'activity:Reading the manuscript:closed',
+      'message:assistant:The proposal is ready for review.',
+      'change:pending:open',
+      'message:assistant:Review the proposed paragraph when ready.'
+    ])
+    expect(acp.applicationOutcome).toEqual(pi.applicationOutcome)
+  })
+
+  it('uses the latest proposal run so an older applied change cannot mask new review', () => {
+    const older = {
+      ...proposalRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc426', null, 'applied'),
+      agentRunId: '019c6a5c-8d34-7a8e-a602-3d37a52dc440'
+    }
+    const newer = {
+      ...proposalRecord('019c6a5c-8d34-7a8e-a602-3d37a52dc427', null, 'pending'),
+      agentRunId: '019c6a5c-8d34-7a8e-a602-3d37a52dc441',
+      createdAt: '2026-07-21T00:00:01.000Z'
+    }
+    const outcome = projectAgentPresentation({
+      events: [],
+      proposals: [newer, older]
+    }).applicationOutcome
+    expect(outcome).toMatchObject({
+      kind: 'awaiting_review',
+      proposalIds: [newer.proposalId]
+    })
+  })
+})
+
 function assistantRecord(
   sequence: number,
   content: string,
@@ -1578,6 +2444,33 @@ function proposalRecord(
   }
 }
 
+function acpProgressRecord(
+  sequence: number,
+  runId: string,
+  payload: Record<string, unknown>,
+  overrides: Partial<AgentEventRecord> = {}
+): AgentEventRecord {
+  return {
+    ...record(sequence, 'acp_progress', { schemaVersion: 1, timestamp: 1, ...payload }),
+    agentRunId: runId,
+    ...overrides
+  }
+}
+
+function acpRunRecord(agentRunId: string, overrides: Partial<AgentRunRecord> = {}): AgentRunRecord {
+  return {
+    ...runRecord('completed'),
+    agentRunId,
+    providerId: 'acp:opencode',
+    providerPresetId: 'acp:opencode',
+    modelId: 'native-model',
+    api: 'acp',
+    harness: { type: 'acp', agent: 'opencode' },
+    acpModel: { method: 'model', modelId: 'native-model' },
+    ...overrides
+  }
+}
+
 function runRecord(status: AgentRunRecord['status']): AgentRunRecord {
   return {
     agentRunId: base.agentRunId,
@@ -1592,6 +2485,7 @@ function runRecord(status: AgentRunRecord['status']): AgentRunRecord {
     approvalMode: 'manual',
     interactionMode: 'write',
     thinkingLevel: 'off',
+    harness: { type: 'pi' },
     modelLimits: {
       contextWindowTokens: 131_072,
       inputLimitTokens: null,

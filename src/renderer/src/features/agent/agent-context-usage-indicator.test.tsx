@@ -41,6 +41,41 @@ describe('AgentContextUsageIndicator', () => {
     })
   })
 
+  it('shows an optional native cost without converting its currency', () => {
+    const costingSnapshot: AgentContextSnapshot = {
+      ...snapshot,
+      cost: { amount: 1_250.5, currency: 'JPY' }
+    }
+    const display = agentContextUsageDisplay(costingSnapshot)
+
+    expect(display.costLabel).toBe('1,250.5 JPY')
+    expect(display.ariaValueText).toContain('Session cost 1,250.5 JPY.')
+
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <AgentContextUsageIndicator snapshot={costingSnapshot} />
+      </TooltipProvider>
+    )
+    expect(html).toContain('Session cost')
+    expect(html).toContain('1,250.5 JPY')
+    expect(html).not.toContain('$')
+    expect(html).toContain('Session cost 1,250.5 JPY.')
+  })
+
+  it('keeps Pi snapshots free of cost details', () => {
+    const display = agentContextUsageDisplay(snapshot)
+
+    expect(display.costLabel).toBeNull()
+    expect(display.ariaValueText).toBe('45% used, 55% left. 115,000 of 258,000 tokens used.')
+
+    const html = renderToStaticMarkup(
+      <TooltipProvider>
+        <AgentContextUsageIndicator snapshot={snapshot} />
+      </TooltipProvider>
+    )
+    expect(html).not.toContain('Session cost')
+  })
+
   it('is absent without trustworthy usage and exposes keyboard-readable progress otherwise', () => {
     expect(
       renderToStaticMarkup(

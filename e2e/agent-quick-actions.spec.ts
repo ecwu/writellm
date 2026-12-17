@@ -181,6 +181,101 @@ test(
   }
 )
 
+for (const harness of ['opencode', 'codex'] as const) {
+  test(
+    `creates and applies a reviewed quick-action draft with ${harness}`,
+    scenario(`agent.acp-${harness}-quick-action`),
+    async ({ testRoot }) => {
+      test.skip(
+        process.env.WRITELLM_ACP_LIVE !== harness,
+        `Set WRITELLM_ACP_LIVE=${harness} for this local harness scenario`
+      )
+      test.setTimeout(240_000)
+      const adapterBin = join(process.cwd(), '.cache/acp-codex-adapter/node_modules/.bin')
+      const launched = await launchApp({
+        userData: join(testRoot, 'user-data'),
+        dialogPaths: [testRoot],
+        env: harness === 'codex' ? { PATH: `${adapterBin}:${process.env.PATH ?? ''}` } : undefined
+      })
+      try {
+        await createProject(launched.page, `ACP ${harness} quick action`)
+        const editor = sectionEditor(launched.page)
+        await editor.fill('This exact sentence needs a clearer revision.')
+        await pressAppShortcut(launched.page, 'ControlOrMeta+s')
+
+        if ((await agentToggle(launched.page).getAttribute('aria-pressed')) !== 'true')
+          await agentToggle(launched.page).click()
+        const panel = launched.page.getByTestId('agent-panel')
+        await panel.getByTestId('agent-harness-selector').click()
+        await launched.page.getByTestId(`agent-harness-option-${harness}`).click()
+        await expect(panel.getByTestId('agent-harness-selector')).toContainText(
+          harness === 'opencode' ? 'OpenCode' : 'Codex'
+        )
+        const modelSelector = panel.getByTestId('agent-acp-model-selector')
+        await expect(modelSelector).toBeVisible({ timeout: 60_000 })
+        await expect(modelSelector).toBeEnabled({ timeout: 60_000 })
+        await expect(modelSelector).not.toContainText('Loading models')
+
+        await editor.locator('p').first().click()
+        await launched.page.keyboard.press(
+          process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home'
+        )
+        await launched.page.keyboard.press(
+          process.platform === 'darwin' ? 'Meta+Shift+ArrowRight' : 'Shift+End'
+        )
+        await expect
+          .poll(() => launched.page.evaluate(() => window.getSelection()?.toString()))
+          .toBe('This exact sentence needs a clearer revision.')
+        await launched.page.getByRole('button', { name: 'Open Agent quick actions' }).click()
+        await launched.page
+          .getByRole('menu', { name: 'Quick AI actions', exact: true })
+          .getByRole('menuitem', { name: /^Rewrite/ })
+          .click()
+
+        await expect(panel.getByText('Quick action · Rewrite', { exact: true })).toBeVisible()
+        await expect(panel.getByTestId('agent-review-bar')).toBeVisible({ timeout: 180_000 })
+        const before = await launched.page.evaluate(async () => {
+          const project = (await window.desktop.projects.lifecycle()).activeProject
+          if (project === undefined || project === null) throw new Error('Project is not open')
+          const session = (
+            await window.desktop.agent.listSessions({ projectSessionId: project.projectSessionId })
+          )[0]
+          if (session === undefined) throw new Error('Agent session is missing')
+          const runs = await window.desktop.agent.listRuns({
+            projectSessionId: project.projectSessionId,
+            agentSessionId: session.agentSessionId
+          })
+          const proposals = await window.desktop.agent.listProposals({
+            projectSessionId: project.projectSessionId,
+            agentSessionId: session.agentSessionId
+          })
+          return { session, runs, proposals }
+        })
+        expect(before.session.harness).toEqual({ type: 'acp', agent: harness })
+        expect(before.runs[0]?.harness).toEqual({ type: 'acp', agent: harness })
+        expect(before.proposals[0]).toMatchObject({ kind: 'section_patch', status: 'pending' })
+        const afterText = before.proposals[0]?.payload.preview.afterText
+        expect(afterText?.trim().length).toBeGreaterThan(0)
+        const pendingOutcome = panel.getByTestId('agent-application-outcome')
+        await expect(pendingOutcome).toContainText('WriteLLM')
+        await expect(pendingOutcome).toContainText('Untitled Section')
+        await expect(pendingOutcome).toContainText(/waiting for (your )?review/i)
+
+        await panel.getByRole('button', { name: 'More review actions', exact: true }).click()
+        await launched.page.getByRole('menuitem', { name: 'Apply only', exact: true }).click()
+        await expect(panel.getByTestId('agent-review-bar')).toHaveCount(0)
+        await expect.poll(async () => (await editor.textContent()) ?? '').toContain(afterText ?? '')
+        const appliedOutcome = panel.getByTestId('agent-application-outcome')
+        await expect(appliedOutcome).toContainText('WriteLLM')
+        await expect(appliedOutcome).toContainText('Untitled Section')
+        await expect(appliedOutcome).toContainText(/saved|written to/i)
+      } finally {
+        await launched.app.close()
+      }
+    }
+  )
+}
+
 function sendCompletion(response: ServerResponse, content: string): void {
   sendSharedCompletion(response, content, {
     id: 'quick-action-response',

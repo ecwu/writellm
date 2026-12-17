@@ -120,6 +120,7 @@ import { SkillRouteError, type WritingSkillRuntime } from '../skills/skill-route
 import { AgentToolDomainError } from './tool-errors'
 import type { WritingTaskService } from './writing-task-service'
 import type { AgentToolExecutor } from './tools'
+import type { AcpContextDelivery } from './acp-context'
 import {
   buildSessionTitleContext,
   fallbackSessionTitle,
@@ -137,6 +138,7 @@ import {
 } from './session-event-utils'
 import {
   AgentRunCancellationError,
+  AgentUserQuestionDeclinedError,
   AgentRunSetupError,
   AgentRunContextOverflowError,
   AgentCompactionRequiredError,
@@ -158,6 +160,25 @@ import {
   safeSkillActivityProjection
 } from './session-projections'
 import { authorizeAgentToolRequest } from './tool-request-policy'
+import {
+  acpModelCatalogSchema,
+  acpModelSelectionAvailable,
+  acpModelSelectionId,
+  acpModelSelectionSchema,
+  acpModelSelectionsSchema,
+  harnessSelectionSchema,
+  harnessSelectionLabel,
+  snapshotAcpModelSelection,
+  snapshotHarnessSelection,
+  type AcpAgentId,
+  type AcpModelCatalog,
+  type AcpModelSelection,
+  type AcpModelSelections,
+  type AcpNativeModelCatalog,
+  type HarnessSelection
+} from '../../shared/contracts/acp-harness'
+import type { AcpModelDiscovery } from './acp-model-catalog'
+import type { AgentQuickActionId } from '../../shared/contracts/agent-quick-actions'
 
 function skillPromptOverhead(): string {
   return `\n\n${SKILL_COMPANION_NOTE}\n\n${formatPromptBlock({
@@ -207,6 +228,11 @@ type ReservedRunInput = {
   replacement?: MessageReplacement
   presentation?: AgentUserMessagePayload['presentation']
   interactionMode?: AgentInteractionMode
+  harness: HarnessSelection
+  acpSessionId?: string
+  acpModel?: AcpModelSelection
+  exactEditorSelection: boolean
+  quickAction?: { action: AgentQuickActionId; selectedText: string }
   operationId: string
   agentRunId: string
   controller: AbortController
@@ -244,6 +270,48 @@ function traceCompletion(event: ModelCallFinishedEvent): {
   }
 }
 
+function acpCatalogModel(
+  harness: Extract<HarnessSelection, { type: 'acp' }>,
+  selection: AcpModelSelection,
+  catalog: AcpNativeModelCatalog
+): ResolvedAgentCatalogModel {
+  const harnessLabel = harnessSelectionLabel(harness)
+  const providerId = `acp:${harness.agent}`
+  const modelId = acpModelSelectionId(selection)
+  const modelLabel = catalog.models.find((option) => option.id === modelId)?.name ?? modelId
+  const effortLabel =
+    selection.method === 'config' && selection.effort !== undefined
+      ? catalog.effortOptions.find((option) => option.id === selection.effort?.value)?.name
+      : undefined
+  const displayLabel = (
+    effortLabel === undefined ? modelLabel : `${modelLabel} · ${effortLabel}`
+  ).slice(0, 500)
+  return {
+    presetId: providerId,
+    presetName: harnessLabel,
+    providerId,
+    timeoutMs: 120_000,
+    model: {
+      id: modelId,
+      name: displayLabel,
+      api: 'openai-completions',
+      provider: providerId,
+      baseUrl: 'https://acp.invalid/',
+      reasoning: false,
+      input: ['text', 'image'],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 262_144,
+      maxTokens: 32_768
+    },
+    auth: { auth: {}, source: 'Local ACP harness' }
+  }
+}
+
+function storedAcpModelSelections(value: unknown): AcpModelSelections {
+  if (value === undefined) throw new Error('Agent session does not exist')
+  return acpModelSelectionsSchema.parse(value === null ? {} : JSON.parse(String(value)))
+}
+
 export interface AgentSessionServiceOptions {
   projectId: string
   projectSessionId: string
@@ -251,6 +319,9 @@ export interface AgentSessionServiceOptions {
   attachments: AgentAttachmentService
   agentCatalog: Pick<AgentProviderCatalogService, 'resolve' | 'defaultSelection'>
   runtime: AgentSessionRuntime
+  acpRuntime?: AgentSessionRuntime
+  acpModels?: AcpModelDiscovery
+  acpContext?: AcpContextDelivery
   contextBuilder: Pick<AgentContextBuilder, 'build'>
   skillRouter: Pick<WritingSkillRuntime, 'route'> &
     Partial<Pick<WritingSkillRuntime, 'displayNameForUri' | 'read'>>
@@ -354,20 +425,22 @@ export class AgentSessionService {
     title = 'New conversation',
     approvalMode = this.options.defaultApprovalMode?.() ?? 'manual',
     modelSelection: AgentModelSelection | null = null,
-    thinkingLevel: AgentThinkingLevel = 'off'
+    thinkingLevel: AgentThinkingLevel = 'off',
+    harness: HarnessSelection = { type: 'pi' }
   ): AgentSessionRecord {
     const agentSessionId = this.#createId()
     const now = this.#now().toISOString()
     const normalizedTitle = title.trim().slice(0, 500) || 'New conversation'
+    const selectedHarness = snapshotHarnessSelection(harness)
     this.options.database.immediate((database) => {
       database
         .prepare(
           `INSERT INTO agent_sessions (
              agent_session_id, title, pi_runtime_version, event_schema_version,
              status, approval_mode, interaction_mode, provider_preset_id, selected_model_id, thinking_level,
-             skill_mode, skill_id,
+             harness_type, harness_agent, skill_mode, skill_id,
              created_at, updated_at, archived_at
-           ) VALUES (?, ?, ?, ?, 'active', ?, 'write', ?, ?, ?, 'auto', NULL, ?, ?, NULL)`
+           ) VALUES (?, ?, ?, ?, 'active', ?, 'write', ?, ?, ?, ?, ?, 'auto', NULL, ?, ?, NULL)`
         )
         .run(
           agentSessionId,
@@ -378,12 +451,19 @@ export class AgentSessionService {
           modelSelection?.presetId ?? null,
           modelSelection?.modelId ?? null,
           thinkingLevel,
+          selectedHarness.type,
+          selectedHarness.type === 'acp' ? selectedHarness.agent : null,
           now,
           now
         )
     })
     this.options.log.info(
-      { event: 'agent.session.created', agentSessionId },
+      {
+        event: 'agent.session.created',
+        agentSessionId,
+        harnessType: selectedHarness.type,
+        harnessAgent: selectedHarness.type === 'acp' ? selectedHarness.agent : null
+      },
       'Agent session created'
     )
     return agentSessionRecordSchema.parse({
@@ -394,6 +474,7 @@ export class AgentSessionService {
       approvalMode,
       interactionMode: 'write',
       workflowState: 'idle',
+      harness: selectedHarness,
       modelSelection,
       thinkingLevel,
       createdAt: now,
@@ -439,9 +520,11 @@ export class AgentSessionService {
         .prepare(`INSERT INTO agent_sessions (
         agent_session_id, title, pi_runtime_version, event_schema_version, status,
         approval_mode, interaction_mode, provider_preset_id, selected_model_id, thinking_level,
+        harness_type, harness_agent, acp_model_selections_json,
         image_source_id, image_model_id, skill_mode, skill_id, created_at, updated_at, archived_at)
         SELECT ?, ?, ?, ?, 'active', approval_mode, interaction_mode, provider_preset_id,
-          selected_model_id, thinking_level, image_source_id, image_model_id, 'auto', NULL, ?, ?, NULL
+          selected_model_id, thinking_level, harness_type, harness_agent, acp_model_selections_json,
+          image_source_id, image_model_id, 'auto', NULL, ?, ?, NULL
         FROM agent_sessions WHERE agent_session_id = ?`)
         .run(
           created.agentSessionId,
@@ -501,6 +584,9 @@ export class AgentSessionService {
 
   async generateSessionTitle(agentSessionId: string): Promise<AgentSessionRecord> {
     this.#assertCompatibleSession(agentSessionId)
+    if (this.#sessionHarness(agentSessionId).type === 'acp') {
+      throw new Error('ACP conversation titles come from the first message')
+    }
     this.#assertSessionIdle(agentSessionId, 'generating another title')
     const run = this.listRuns(agentSessionId, 1)[0]
     if (run === undefined) throw new Error('Send a message before generating a conversation title')
@@ -621,6 +707,108 @@ export class AgentSessionService {
     return session
   }
 
+  setHarness(agentSessionId: string, selection: HarnessSelection): AgentSessionRecord {
+    this.#assertCompatibleSession(agentSessionId)
+    this.#assertSessionIdle(agentSessionId, 'changing the harness')
+    const harness = snapshotHarnessSelection(harnessSelectionSchema.parse(selection))
+    const current = this.#queries.requireSession(agentSessionId)
+    if (
+      (current.harness.type === 'pi' && harness.type === 'pi') ||
+      (current.harness.type === 'acp' &&
+        harness.type === 'acp' &&
+        current.harness.agent === harness.agent)
+    ) {
+      return current
+    }
+    const now = this.#now().toISOString()
+    this.options.database.immediate((database) => {
+      const result = database
+        .prepare(
+          `UPDATE agent_sessions
+              SET harness_type = ?, harness_agent = ?, acp_session_id = NULL, updated_at = ?
+            WHERE agent_session_id = ?`
+        )
+        .run(harness.type, harness.type === 'acp' ? harness.agent : null, now, agentSessionId)
+      if (result.changes !== 1) throw new Error('Agent session does not exist')
+    })
+    const session = this.#queries.requireSession(agentSessionId)
+    this.options.log.info(
+      {
+        event: 'agent.session.harness_updated',
+        agentSessionId,
+        harnessType: harness.type,
+        harnessAgent: harness.type === 'acp' ? harness.agent : null
+      },
+      'Agent session harness updated'
+    )
+    void this.#publishSession(session, false)
+    return session
+  }
+
+  async getAcpModelCatalog(agentSessionId: string): Promise<AcpModelCatalog> {
+    this.#assertCompatibleSession(agentSessionId)
+    this.#assertSessionIdle(agentSessionId, 'loading ACP models')
+    const harness = this.#sessionHarness(agentSessionId)
+    if (harness.type !== 'acp') throw new Error('ACP models require an ACP conversation')
+    const native = await this.#discoverAcpNative(agentSessionId, harness.agent)
+    this.#assertCompatibleSession(agentSessionId)
+    this.#assertSessionIdle(agentSessionId, 'loading ACP models')
+    const currentHarness = this.#sessionHarness(agentSessionId)
+    if (currentHarness.type !== 'acp' || currentHarness.agent !== harness.agent) {
+      throw new Error('The ACP harness changed while its models were loading')
+    }
+    const stored = this.#sessionAcpModelSelections(agentSessionId)[harness.agent]
+    const methodMatches = stored?.method === native.method
+    const selection = stored !== undefined && methodMatches ? stored : native.current
+    return acpModelCatalogSchema.parse({
+      ...native,
+      selection,
+      selectionStale:
+        (stored !== undefined && !acpModelSelectionAvailable(native, stored)) ||
+        (stored === undefined && !acpModelSelectionAvailable(native, selection))
+    })
+  }
+
+  async setAcpModelSelection(
+    agentSessionId: string,
+    selection: AcpModelSelection,
+    verify?: () => void
+  ): Promise<AgentSessionRecord> {
+    this.#assertCompatibleSession(agentSessionId)
+    this.#assertSessionIdle(agentSessionId, 'changing the ACP model')
+    const harness = this.#sessionHarness(agentSessionId)
+    if (harness.type !== 'acp') throw new Error('ACP models require an ACP conversation')
+    const parsed = snapshotAcpModelSelection(acpModelSelectionSchema.parse(selection))
+    const native = await this.#discoverAcpNative(
+      agentSessionId,
+      harness.agent,
+      parsed.method === 'config' ? parsed.model.value : undefined
+    )
+    this.#assertCompatibleSession(agentSessionId)
+    this.#assertSessionIdle(agentSessionId, 'changing the ACP model')
+    const currentHarness = this.#sessionHarness(agentSessionId)
+    if (currentHarness.type !== 'acp' || currentHarness.agent !== harness.agent) {
+      throw new Error('The ACP harness changed while its models were loading')
+    }
+    if (!acpModelSelectionAvailable(native, parsed)) {
+      throw new Error('The selected ACP model or effort is no longer advertised. Choose another.')
+    }
+    verify?.()
+    const session = this.#storeAcpModelSelection(agentSessionId, harness.agent, parsed)
+    this.options.log.info(
+      {
+        event: 'agent.session.acp_model_selection_updated',
+        agentSessionId,
+        harnessAgent: harness.agent,
+        modelId: acpModelSelectionId(parsed),
+        effortId: parsed.method === 'config' ? parsed.effort?.value : undefined
+      },
+      'ACP model selection updated'
+    )
+    void this.#publishSession(session, false)
+    return session
+  }
+
   setModelSelection(
     agentSessionId: string,
     selection: AgentModelSelection,
@@ -630,6 +818,9 @@ export class AgentSessionService {
       throw new Error('Agent model cannot change while a run is active')
     }
     this.#assertCompatibleSession(agentSessionId)
+    if (this.#sessionHarness(agentSessionId).type === 'acp') {
+      throw new Error('Switch to Pi before changing the Pi model')
+    }
     this.#assertConversationReady(agentSessionId)
     const now = this.#now().toISOString()
     this.options.database.immediate((database) => {
@@ -711,6 +902,9 @@ export class AgentSessionService {
       throw new Error('Agent Thinking level cannot change while a run is active')
     }
     this.#assertCompatibleSession(agentSessionId)
+    if (this.#sessionHarness(agentSessionId).type === 'acp') {
+      throw new Error('Switch to Pi before changing Pi Thinking')
+    }
     this.#assertConversationReady(agentSessionId)
     const thinkingLevel = agentThinkingLevelSchema.parse(level)
     const now = this.#now().toISOString()
@@ -853,6 +1047,14 @@ export class AgentSessionService {
       const agentRunId = this.#createId()
       const controller = new AbortController()
       this.#assertCompatibleSession(input.agentSessionId)
+      const harness = this.#sessionHarness(input.agentSessionId)
+      const acpSessionId =
+        harness.type === 'acp' ? this.#sessionAcpSessionId(input.agentSessionId) : undefined
+      const exactEditorSelection = input.presentation?.kind === 'quick_action'
+      const quickAction =
+        input.presentation?.kind === 'quick_action'
+          ? { action: input.presentation.action, selectedText: input.presentation.selectedText }
+          : undefined
       const replacement = input.replacement
       if (replacement === undefined) this.#assertConversationReady(input.agentSessionId)
       else
@@ -875,7 +1077,11 @@ export class AgentSessionService {
         editorContext,
         operationId,
         agentRunId,
-        controller
+        controller,
+        harness,
+        ...(acpSessionId === undefined ? {} : { acpSessionId }),
+        exactEditorSelection,
+        ...(quickAction === undefined ? {} : { quickAction })
       }).finally(() => {
         this.#coordinator.finishStarting(starting)
         if (!this.#coordinator.runs.has(agentRunId)) {
@@ -898,11 +1104,62 @@ export class AgentSessionService {
         agentSessionId: input.agentSessionId,
         agentRunId: input.agentRunId
       },
-      () =>
-        this.#withSessionProvider(input.agentSessionId, async (config, credential, resolved) => {
+      async () => {
+        const launch = async (
+          config: Extract<ProviderConfig, { role: 'agent' }>,
+          credential: string,
+          resolved: ResolvedAgentCatalogModel
+        ): Promise<StartedAgentRun> => {
           const prepared = await this.#prepareReservedRun(input, config, credential, resolved)
           return this.#launchReservedRun(input, prepared)
-        })
+        }
+        if (input.harness.type === 'acp') {
+          const native = await this.#discoverAcpNative(input.agentSessionId, input.harness.agent)
+          this.#assertCompatibleSession(input.agentSessionId)
+          const currentHarness = this.#sessionHarness(input.agentSessionId)
+          if (currentHarness.type !== 'acp' || currentHarness.agent !== input.harness.agent) {
+            throw new AgentRunSetupError(
+              'agent_harness_changed',
+              new Error('The ACP harness changed while its models were loading')
+            )
+          }
+          input.controller.signal.throwIfAborted()
+          const storedSelection = this.#sessionAcpModelSelections(input.agentSessionId)[
+            input.harness.agent
+          ]
+          if (
+            storedSelection === undefined &&
+            !acpModelSelectionAvailable(native, native.current)
+          ) {
+            throw new AgentRunSetupError(
+              'agent_acp_model_unavailable',
+              new Error('The native current ACP model is unavailable. Choose another model first.')
+            )
+          }
+          const selection = this.#adoptAcpModelSelection(
+            input.agentSessionId,
+            input.harness.agent,
+            native
+          )
+          if (!acpModelSelectionAvailable(native, selection)) {
+            throw new AgentRunSetupError(
+              'agent_acp_model_unavailable',
+              new Error('The selected ACP model or effort is no longer advertised. Choose another.')
+            )
+          }
+          input.acpModel = selection
+          const resolved = acpCatalogModel(input.harness, selection, native)
+          return launch(
+            {
+              ...agentProviderConfigFromResolved(resolved),
+              modelRevision: fingerprint(selection)
+            },
+            agentCredentialFromResolved(resolved),
+            resolved
+          )
+        }
+        return this.#withSessionProvider(input.agentSessionId, launch)
+      }
     )
   }
 
@@ -913,13 +1170,21 @@ export class AgentSessionService {
     resolved: ResolvedAgentCatalogModel
   ): Promise<PreparedReservedRun> {
     const modelLimits = agentModelLimitsFromResolved(resolved, this.#now())
+    if (input.harness.type === 'acp') {
+      modelLimits.source = 'legacy_fallback'
+      modelLimits.catalogModelKey = null
+      modelLimits.resolvedAt = null
+    }
     const maxOutputTokens = agentOutputLimit(input.maxOutputTokens, modelLimits)
     const approvalMode = this.#sessionApprovalMode(input.agentSessionId)
     const interactionMode =
       input.interactionMode ?? this.#sessionInteractionMode(input.agentSessionId)
     const storedThinkingLevel = this.#sessionThinkingLevel(input.agentSessionId)
-    const thinkingLevel = clampResolvedAgentThinkingLevel(resolved, storedThinkingLevel)
-    if (thinkingLevel !== storedThinkingLevel) {
+    const thinkingLevel =
+      input.harness.type === 'acp'
+        ? 'off'
+        : clampResolvedAgentThinkingLevel(resolved, storedThinkingLevel)
+    if (input.harness.type === 'pi' && thinkingLevel !== storedThinkingLevel) {
       this.#reconcileThinkingLevel(input.agentSessionId, storedThinkingLevel, thinkingLevel)
     }
     const runtimeModel = agentRuntimeModelFromResolved(resolved)
@@ -928,9 +1193,10 @@ export class AgentSessionService {
     this.#assertImageModel(
       runtimeModel,
       currentImages.length > 0 ||
-        history.some(
-          (message) => message.role === 'user' && (message.attachmentIds?.length ?? 0) > 0
-        )
+        (input.harness.type === 'pi' &&
+          history.some(
+            (message) => message.role === 'user' && (message.attachmentIds?.length ?? 0) > 0
+          ))
     )
     input.controller.signal.throwIfAborted()
     const now = this.#now()
@@ -947,6 +1213,8 @@ export class AgentSessionService {
       modelLimits,
       presentation: input.presentation,
       replacement: input.replacement,
+      harness: input.harness,
+      acpModel: input.acpModel ?? null,
       now
     })
     this.options.attachments.release(`draft:${input.agentSessionId}`, input.attachmentIds ?? [])
@@ -963,6 +1231,12 @@ export class AgentSessionService {
       approvalMode,
       interactionMode,
       thinkingLevel,
+      harness: input.harness,
+      acpModel: input.acpModel ?? null,
+      exactEditorSelection: input.exactEditorSelection,
+      ...(input.quickAction === undefined ? {} : { quickAction: input.quickAction }),
+      ...(input.acpSessionId === undefined ? {} : { acpSessionId: input.acpSessionId }),
+      acpCapabilityIds: new Map(),
       runtimeModel,
       modelLimits,
       credential,
@@ -974,7 +1248,10 @@ export class AgentSessionService {
       pendingModelRequestIds: new Set(),
       queueRequestSaves: new Set(),
       pendingMessages: [],
-      activeToolGroups: [],
+      activeToolGroups:
+        input.harness.type === 'acp' && interactionMode === 'write'
+          ? ['review', 'writing_task', 'brief', 'writing_rules', 'outline', 'section']
+          : [],
       citationRecoveryState: 'none',
       snapshots: new Map(),
       skillSnapshot: pendingSkillSnapshot(),
@@ -1004,15 +1281,24 @@ export class AgentSessionService {
           this.#coordinator.finishRun(active)
         }
         this.#releaseRunSlot(active.agentSessionId, active.agentRunId)
+        if (active.harness.type === 'acp') {
+          this.options.acpContext?.releaseRun(active.agentRunId)
+        }
         void this.#publishSession(active.agentSessionId, false)
       })
     this.#coordinator.registerRun(active)
     void this.#publishActivitySnapshot()
     void this.#publishSession(
       input.agentSessionId,
-      automaticTitle !== null && this.options.generateTitle !== undefined
+      automaticTitle !== null &&
+        active.harness.type === 'pi' &&
+        this.options.generateTitle !== undefined
     )
-    if (automaticTitle !== null && this.options.generateTitle !== undefined) {
+    if (
+      automaticTitle !== null &&
+      active.harness.type === 'pi' &&
+      this.options.generateTitle !== undefined
+    ) {
       const titleController = new AbortController()
       void this.#titles
         .begin({
@@ -1045,6 +1331,54 @@ export class AgentSessionService {
       'Agent run started and entered writing skill preparation'
     )
     return { agentRunId: input.agentRunId, completion: active.completion }
+  }
+
+  #releaseAcpModelRequest(active: ActiveRun, modelRequestId: string): void {
+    const delivery = this.options.acpContext
+    const capabilityId = active.acpCapabilityIds.get(modelRequestId)
+    if (delivery === undefined || capabilityId === undefined) return
+    active.acpCapabilityIds.delete(modelRequestId)
+    try {
+      delivery.release({
+        capabilityId,
+        binding: {
+          projectSessionId: this.options.projectSessionId,
+          agentSessionId: active.agentSessionId,
+          agentRunId: active.agentRunId,
+          modelRequestId
+        }
+      })
+    } catch (err) {
+      this.options.log.warn(
+        { event: 'agent.acp_context.release_failed', err, agentRunId: active.agentRunId },
+        'Failed to release an ACP model-request context capability'
+      )
+    }
+  }
+
+  async #captureAcpSnapshot(
+    active: ActiveRun,
+    modelRequestId: string
+  ): Promise<WritingSnapshot | null> {
+    const delivery = this.options.acpContext
+    if (active.harness.type === 'pi' || delivery === undefined) return null
+    const binding = {
+      projectSessionId: this.options.projectSessionId,
+      agentSessionId: active.agentSessionId,
+      agentRunId: active.agentRunId,
+      modelRequestId
+    }
+    const capture = await delivery.capture({
+      binding,
+      editorContext: active.editorContext,
+      quickAction: active.exactEditorSelection
+    })
+    active.acpCapabilityIds.set(modelRequestId, capture.capabilityId)
+    return delivery.withSnapshot({
+      capabilityId: capture.capabilityId,
+      binding,
+      operation: (snapshot) => snapshot
+    })
   }
 
   async #prepareAndRun(
@@ -1151,6 +1485,7 @@ export class AgentSessionService {
     this.#updateSkillSnapshot(active.agentRunId, active.skillSnapshot)
 
     let builtContext: ReturnType<AgentContextBuilder['build']>
+    let acpSnapshot: WritingSnapshot | null = null
     try {
       builtContext = this.options.contextBuilder.build({
         prompt: input.prompt,
@@ -1159,6 +1494,7 @@ export class AgentSessionService {
         skillPrompt: active.skillPrompt,
         interactionMode: active.interactionMode
       })
+      acpSnapshot = await this.#captureAcpSnapshot(active, modelRequestId)
     } catch (err) {
       throw new AgentRunSetupError(
         err instanceof SkillPromptBudgetError
@@ -1167,7 +1503,7 @@ export class AgentSessionService {
         err
       )
     }
-    active.snapshots.set(modelRequestId, builtContext.snapshot)
+    active.snapshots.set(modelRequestId, acpSnapshot ?? builtContext.snapshot)
     if (builtContext.skillPromptDropped)
       active.skillPrompt = { mode: 'auto', mandatory: '', references: [] }
     this.#updateSkillSnapshot(active.agentRunId, active.skillSnapshot)
@@ -1195,6 +1531,19 @@ export class AgentSessionService {
       )
     }
     active.controller.signal.throwIfAborted()
+    const acpRuntime = this.options.acpRuntime
+    if (active.harness.type === 'acp' && acpRuntime === undefined) {
+      throw new AgentRunSetupError(
+        'agent_harness_unavailable',
+        new Error('The selected ACP harness is not available for this project')
+      )
+    }
+    if (active.harness.type === 'acp' && active.acpModel === null) {
+      throw new AgentRunSetupError(
+        'agent_acp_model_unavailable',
+        new Error('Choose an advertised ACP model before starting work')
+      )
+    }
     active.handle = this.options.runtime.beginSessionRun(
       active.config,
       input.credential,
@@ -1220,6 +1569,19 @@ export class AgentSessionService {
         traceCapture: true,
         thinkingLevel: active.thinkingLevel,
         runtimeModel: active.runtimeModel,
+        ...(active.harness.type === 'pi'
+          ? {}
+          : {
+              acp: {
+                agent: active.harness.agent,
+                model: active.acpModel as AcpModelSelection,
+                ...(active.acpSessionId === undefined ? {} : { sessionId: active.acpSessionId }),
+                contextCapabilityId: active.acpCapabilityIds.get(modelRequestId),
+                ...(active.quickAction === undefined ? {} : { quickAction: active.quickAction }),
+                onSessionId: (sessionId) => this.#storeAcpSessionId(active, sessionId),
+                runtime: acpRuntime as AgentSessionRuntime
+              }
+            }),
         ...(input.temperature === undefined ? {} : { temperature: input.temperature })
       },
       active.controller.signal,
@@ -1386,6 +1748,7 @@ export class AgentSessionService {
     agentRunId: string
     toolCallId: string
     answers: AskUserAnswer[]
+    action?: 'answer' | 'decline'
   }): Promise<void> {
     const active = this.#requireActive(input.agentRunId)
     if (active.agentSessionId !== input.agentSessionId) {
@@ -1396,6 +1759,10 @@ export class AgentSessionService {
       throw new Error('Agent clarification is no longer pending')
     }
     if (pending.submitting) throw new Error('Agent clarification answer is already being submitted')
+    if (input.action === 'decline') {
+      await this.#declineUserQuestion(active, pending)
+      return
+    }
     const result = askUserResultSchema.parse({ answers: input.answers })
     if (result.answers.length !== pending.args.questions.length) {
       throw new Error('Every pending Agent question must be answered exactly once')
@@ -1452,8 +1819,52 @@ export class AgentSessionService {
     if (!completion.ok) throw new Error('Agent clarification answer could not be delivered')
   }
 
+  async #declineUserQuestion(active: ActiveRun, pending: PendingUserQuestion): Promise<void> {
+    pending.submitting = true
+    await this.#publishActivitySnapshot()
+    try {
+      await this.#appendAndPublishEvent({
+        sessionId: active.agentSessionId,
+        runId: active.agentRunId,
+        type: 'user_message',
+        payload: agentUserMessagePayloadSchema.parse({
+          content:
+            'The user declined to answer this clarification. Treat this as a decline, not an answer.',
+          delivery: 'clarification',
+          timestamp: this.#now().getTime(),
+          presentation: {
+            kind: 'clarification_answer',
+            toolCallId: pending.toolCallId
+          }
+        }),
+        modelRequestId: pending.modelRequestId
+      })
+    } catch (err) {
+      pending.submitting = false
+      await this.#publishActivitySnapshot()
+      throw err
+    }
+    this.options.log.info(
+      {
+        event: 'agent.question.declined',
+        agentSessionId: active.agentSessionId,
+        agentRunId: active.agentRunId,
+        toolCallId: pending.toolCallId,
+        questionCount: pending.args.questions.length
+      },
+      'Agent clarification was declined'
+    )
+    pending.rejectAnswers(new AgentUserQuestionDeclinedError())
+    // ACP elicitation treats decline as a normal outcome. The waiter completes
+    // with ok:false, but that must not become a Renderer operation failure.
+    await pending.completion
+  }
+
   async compactSession(agentSessionId: string): Promise<{ compactionId: string }> {
     this.#assertCompatibleSession(agentSessionId)
+    if (this.#sessionHarness(agentSessionId).type === 'acp') {
+      throw new Error('ACP conversations use the selected harness session history')
+    }
     this.#assertSessionIdle(agentSessionId, 'compressing earlier conversation')
     this.#assertConversationReady(agentSessionId)
     const hasCompactionCandidate = this.options.database.immediate((native) =>
@@ -1588,6 +1999,7 @@ export class AgentSessionService {
       ...titleCompletions,
       ...compactions.map((compaction) => compaction.completion)
     ])
+    this.options.acpContext?.revokeSession(this.options.projectSessionId)
     this.options.attachments.releaseAll()
   }
 
@@ -1819,6 +2231,7 @@ export class AgentSessionService {
       .abort(modelRequestId, reason)
       .then(() => {
         active.pendingModelRequestIds.delete(modelRequestId)
+        this.#releaseAcpModelRequest(active, modelRequestId)
       })
       .finally(() => {
         this.#modelRequestAborts.delete(modelRequestId)
@@ -1893,10 +2306,10 @@ export class AgentSessionService {
       agentRunId: active.agentRunId,
       modelRequestId
     }
+    active.systemPrompt = systemPrompt
 
     switch (delivery.kind) {
       case 'steer':
-        active.systemPrompt = systemPrompt
         handle.steer({
           ...capability,
           content: message.content,
@@ -2239,6 +2652,16 @@ export class AgentSessionService {
       })
       return
     }
+    if (event.type === 'acp_progress') {
+      await this.#appendAndPublishEvent({
+        sessionId: active.agentSessionId,
+        runId: active.agentRunId,
+        type: 'acp_progress',
+        payload: event.payload,
+        modelRequestId: event.modelRequestId
+      })
+      return
+    }
     if (event.type === 'model_call_finished') {
       const trace = new AgentTraceRepository(
         this.options.database,
@@ -2253,6 +2676,7 @@ export class AgentSessionService {
         else trace.fail({ ...completion, failureCode: failure.code })
       }
       active.pendingModelRequestIds.delete(event.modelRequestId)
+      this.#releaseAcpModelRequest(active, event.modelRequestId)
       return
     }
     if (event.type !== 'assistant_message') return
@@ -2317,14 +2741,22 @@ export class AgentSessionService {
         continuationId,
         pendingModelRequestIds: active.pendingModelRequestIds,
         canSend: () => active.phase === 'running' && this.#isCurrentQueueRuntime(active, handle),
-        send: (modelRequestId) => {
-          const { snapshot, systemPrompt } = this.options.contextBuilder.build({
-            prompt: TOOL_CONTINUATION_REQUEST,
-            editorContext: active.editorContext,
-            snapshotId: modelRequestId,
-            skillPrompt: active.skillPrompt,
-            interactionMode: active.interactionMode
-          })
+        send: async (modelRequestId) => {
+          const { snapshot, systemPrompt: rebuiltSystemPrompt } = this.options.contextBuilder.build(
+            {
+              prompt: TOOL_CONTINUATION_REQUEST,
+              editorContext: active.editorContext,
+              snapshotId: modelRequestId,
+              skillPrompt: active.skillPrompt,
+              interactionMode: active.interactionMode
+            }
+          )
+          const systemPrompt =
+            active.harness.type === 'acp' ? active.systemPrompt : rebuiltSystemPrompt
+          const acpSnapshot = await this.#captureAcpSnapshot(active, modelRequestId)
+          active.authorizedModelRequestIds.add(modelRequestId)
+          active.snapshots.set(modelRequestId, acpSnapshot ?? snapshot)
+          active.systemPrompt = systemPrompt
           handle.authorizeModelCall({
             projectSessionId: this.options.projectSessionId,
             agentSessionId: active.agentSessionId,
@@ -2340,9 +2772,6 @@ export class AgentSessionService {
               active.activeToolGroups
             )
           })
-          active.authorizedModelRequestIds.add(modelRequestId)
-          active.snapshots.set(modelRequestId, snapshot)
-          active.systemPrompt = systemPrompt
           this.options.log.info(
             {
               event: 'agent.run.tool_continuation_authorized',
@@ -2674,6 +3103,10 @@ export class AgentSessionService {
     toolStartedAt: number,
     err: unknown
   ): Promise<AgentToolResponse> {
+    if (err instanceof AgentUserQuestionDeclinedError) {
+      this.#completePendingUserQuestion(active, request.toolCallId, false)
+      throw err
+    }
     const diagnostic = this.#runDiagnostic(active, err, 'tool')
     this.options.log.error(
       {
@@ -2923,7 +3356,7 @@ export class AgentSessionService {
         { event: 'agent.run.failed', err, agentRunId: active.agentRunId },
         'Agent run did not complete'
       )
-      if (isContextOverflowError(err)) {
+      if (active.harness.type === 'pi' && isContextOverflowError(err)) {
         const activityOccurred = this.#runHasReplayUnsafeActivity(active)
         if (!activityOccurred && !active.overflowRetryAttempted) {
           active.overflowRetryAttempted = true
@@ -3245,9 +3678,16 @@ export class AgentSessionService {
     modelLimits: AgentModelLimits
     replacement?: MessageReplacement
     presentation?: AgentUserMessagePayload['presentation']
+    harness: HarnessSelection
+    acpModel: AcpModelSelection | null
     now: Date
   }): string | null {
     const now = input.now.toISOString()
+    const skillSnapshot = pendingSkillSnapshot()
+    if (input.harness.type === 'acp') {
+      skillSnapshot.mode = 'none'
+      skillSnapshot.routingStatus = 'not_needed'
+    }
     return this.options.database.immediate((database) => {
       const fromSequence =
         input.replacement === undefined
@@ -3280,19 +3720,19 @@ export class AgentSessionService {
              agent_run_id, agent_session_id, status, provider_id, model_id,
              provider_preset_id, provider_label, model_label, api_id,
              provider_fingerprint, model_fingerprint, approval_mode, interaction_mode, thinking_level, model_limits_json,
-             editor_context_json, skill_snapshot_json, writing_task_id, writing_task_step_id,
+             harness_type, harness_agent, acp_model_snapshot_json, editor_context_json, skill_snapshot_json, writing_task_id, writing_task_step_id,
              error_json, started_at, completed_at, created_at, updated_at
-           ) VALUES (?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)`
+           ) VALUES (?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)`
         )
         .run(
           input.agentRunId,
           input.agentSessionId,
           input.config.providerId,
           input.config.model,
-          input.config.presetId ?? null,
+          input.harness.type === 'acp' ? null : (input.config.presetId ?? null),
           input.config.providerName ?? input.config.providerId,
           input.config.modelName ?? input.config.model,
-          input.config.api ?? 'openai-completions',
+          input.harness.type === 'acp' ? 'acp' : (input.config.api ?? 'openai-completions'),
           fingerprint({
             providerId: input.config.providerId,
             baseUrl: input.config.baseUrl,
@@ -3309,8 +3749,11 @@ export class AgentSessionService {
           input.interactionMode,
           input.thinkingLevel,
           JSON.stringify(input.modelLimits),
+          input.harness.type,
+          input.harness.type === 'acp' ? input.harness.agent : null,
+          input.acpModel === null ? null : JSON.stringify(input.acpModel),
           JSON.stringify(input.editorContext),
-          JSON.stringify(pendingSkillSnapshot()),
+          JSON.stringify(skillSnapshot),
           taskCorrelation?.taskId ?? null,
           taskCorrelation?.stepId ?? null,
           now,
@@ -3452,6 +3895,177 @@ export class AgentSessionService {
         modelId: selection.modelId
       },
       'Agent session adopted the default model selection'
+    )
+  }
+
+  #storeAcpSessionId(active: ActiveRun, sessionId: string | null): void {
+    if (active.harness.type !== 'acp') return
+    if (this.#coordinator.runs.get(active.agentRunId) !== active) {
+      this.options.log.warn(
+        { event: 'agent.acp.session_identity_rejected', agentRunId: active.agentRunId },
+        'Rejected a late ACP native session identity'
+      )
+      return
+    }
+    if (sessionId !== null && (sessionId.length < 1 || sessionId.length > 512)) {
+      throw new Error('ACP native session identity is invalid')
+    }
+    const agent = active.harness.agent
+    this.options.database.immediate((database) => {
+      const result = database
+        .prepare(
+          `UPDATE agent_sessions SET acp_session_id = ?, updated_at = ?
+            WHERE agent_session_id = ? AND harness_type = 'acp' AND harness_agent = ?`
+        )
+        .run(sessionId, this.#now().toISOString(), active.agentSessionId, agent)
+      if (result.changes !== 1) throw new Error('ACP native session owner is no longer current')
+    })
+    active.acpSessionId = sessionId ?? undefined
+    this.options.log.info(
+      {
+        event: 'agent.acp.session_identity_updated',
+        agentSessionId: active.agentSessionId,
+        agentRunId: active.agentRunId,
+        cleared: sessionId === null
+      },
+      'ACP native session identity updated'
+    )
+  }
+
+  #sessionAcpSessionId(agentSessionId: string): string | undefined {
+    const value = this.options.database.read((database) =>
+      database
+        .prepare('SELECT acp_session_id FROM agent_sessions WHERE agent_session_id = ?')
+        .pluck()
+        .get(agentSessionId)
+    )
+    if (value === null || value === undefined) return undefined
+    if (typeof value !== 'string' || value.length < 1 || value.length > 512) {
+      throw new Error('Stored ACP session identity is invalid')
+    }
+    return value
+  }
+
+  async #discoverAcpNative(
+    agentSessionId: string,
+    agent: AcpAgentId,
+    requestedModelValue?: string
+  ): Promise<AcpNativeModelCatalog> {
+    const discovery = this.options.acpModels
+    if (discovery === undefined) {
+      throw new Error('The selected ACP harness cannot discover models in this project')
+    }
+    const sessionId = this.#sessionAcpSessionId(agentSessionId)
+    const selection = this.#sessionAcpModelSelections(agentSessionId)[agent]
+    return await discovery.discover({
+      agent,
+      workingDirectoryId: agentSessionId,
+      ...(requestedModelValue !== undefined
+        ? { preferredModelValue: requestedModelValue }
+        : selection?.method === 'config'
+          ? { preferredModelValue: selection.model.value }
+          : {}),
+      ...(sessionId === undefined ? {} : { sessionId })
+    })
+  }
+
+  #sessionAcpModelSelections(agentSessionId: string): AcpModelSelections {
+    const row = this.options.database.read((database) =>
+      database
+        .prepare('SELECT acp_model_selections_json FROM agent_sessions WHERE agent_session_id = ?')
+        .pluck()
+        .get(agentSessionId)
+    )
+    return storedAcpModelSelections(row)
+  }
+
+  #storeAcpModelSelection(
+    agentSessionId: string,
+    agent: AcpAgentId,
+    selection: AcpModelSelection
+  ): AgentSessionRecord {
+    const now = this.#now().toISOString()
+    this.options.database.immediate((database) => {
+      const current = storedAcpModelSelections(
+        database
+          .prepare(
+            'SELECT acp_model_selections_json FROM agent_sessions WHERE agent_session_id = ?'
+          )
+          .pluck()
+          .get(agentSessionId)
+      )
+      const updated = { ...current, [agent]: selection }
+      const result = database
+        .prepare(
+          `UPDATE agent_sessions
+              SET acp_model_selections_json = ?, updated_at = ?
+            WHERE agent_session_id = ? AND harness_type = 'acp' AND harness_agent = ?`
+        )
+        .run(JSON.stringify(updated), now, agentSessionId, agent)
+      if (result.changes !== 1) throw new Error('ACP model selection owner is no longer current')
+    })
+    return this.#queries.requireSession(agentSessionId)
+  }
+
+  #adoptAcpModelSelection(
+    agentSessionId: string,
+    agent: AcpAgentId,
+    native: AcpNativeModelCatalog
+  ): AcpModelSelection {
+    return this.options.database.immediate((database) => {
+      const current = storedAcpModelSelections(
+        database
+          .prepare(
+            'SELECT acp_model_selections_json FROM agent_sessions WHERE agent_session_id = ?'
+          )
+          .pluck()
+          .get(agentSessionId)
+      )
+      const existing = current[agent]
+      if (existing !== undefined) return existing
+      const adopted = snapshotAcpModelSelection(native.current)
+      const now = this.#now().toISOString()
+      const result = database
+        .prepare(
+          `UPDATE agent_sessions
+              SET acp_model_selections_json = ?, updated_at = ?
+            WHERE agent_session_id = ? AND harness_type = 'acp' AND harness_agent = ?`
+        )
+        .run(JSON.stringify({ ...current, [agent]: adopted }), now, agentSessionId, agent)
+      if (result.changes !== 1) throw new Error('ACP model selection owner is no longer current')
+      this.options.log.info(
+        {
+          event: 'agent.session.acp_model_selection_defaulted',
+          agentSessionId,
+          harnessAgent: agent,
+          modelId: acpModelSelectionId(adopted)
+        },
+        'ACP session adopted the advertised current model'
+      )
+      return adopted
+    })
+  }
+
+  #sessionHarness(agentSessionId: string): HarnessSelection {
+    const row = this.options.database.read(
+      (database) =>
+        database
+          .prepare(
+            `SELECT harness_type, harness_agent FROM agent_sessions WHERE agent_session_id = ?`
+          )
+          .get(agentSessionId) as
+          | {
+              harness_type: 'pi' | 'acp'
+              harness_agent: 'opencode' | 'codex' | 'claude-code' | 'antigravity' | null
+            }
+          | undefined
+    )
+    if (row === undefined) throw new Error('Agent session does not exist')
+    return snapshotHarnessSelection(
+      harnessSelectionSchema.parse({
+        type: row.harness_type,
+        ...(row.harness_type === 'acp' ? { agent: row.harness_agent } : {})
+      })
     )
   }
 
@@ -3712,6 +4326,11 @@ export class AgentSessionService {
       active.agentSessionId,
       active.agentRunId
     )
+    if (active.harness.type === 'acp') {
+      // Native ACP sessions compact themselves. Pi's summarizer must never run
+      // against the synthetic ACP provider or invent a checkpoint it cannot see.
+      return agentHistorySchema.parse(await this.#hydrateHistory(active.agentSessionId, history))
+    }
     const plan = this.#contextPlanner.plan({
       modelLimits: active.modelLimits,
       requestedOutputTokens: input.maxOutputTokens,
