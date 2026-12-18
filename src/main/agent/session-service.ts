@@ -10,6 +10,7 @@ import {
 import { AgentSessionCompactor } from './session-compactor'
 import { AgentSessionTitles } from './session-titles'
 import { AgentSessionQueries } from './session-queries'
+import { manuscriptFormat } from '../manuscript/section-repository'
 import { ToolContinuationRequests } from './tool-continuation-requests'
 import {
   agentAttachmentIdsSchema,
@@ -375,6 +376,7 @@ export class AgentSessionService {
   readonly #createId: () => string
   readonly #coordinator = new AgentRunCoordinator()
   readonly #queries: AgentSessionQueries
+  readonly #manuscriptFormat: ReturnType<typeof manuscriptFormat>
   readonly #titles: AgentSessionTitles
   readonly #compactor: AgentSessionCompactor
   readonly #contextPlanner = new AgentContextPlanner()
@@ -394,6 +396,7 @@ export class AgentSessionService {
     }
     this.#now = options.now ?? (() => new Date())
     this.#createId = options.createId ?? randomUUID
+    this.#manuscriptFormat = options.database.read(manuscriptFormat)
     this.#queries = new AgentSessionQueries(
       options.database,
       options.log,
@@ -1559,6 +1562,7 @@ export class AgentSessionService {
         maxOutputTokens: input.maxOutputTokens,
         modelLimits: active.modelLimits,
         toolProfile: 'writing',
+        ...(this.#manuscriptFormat === 'v2' ? { manuscriptFormat: 'v2' } : {}),
         interactionMode: active.interactionMode,
         activeToolGroups: active.activeToolGroups,
         runtimeMessageBudgetTokens: this.#runtimeMessageBudget(
@@ -3592,6 +3596,7 @@ export class AgentSessionService {
         maxOutputTokens: active.maxOutputTokens,
         modelLimits: active.modelLimits,
         toolProfile: 'writing',
+        ...(this.#manuscriptFormat === 'v2' ? { manuscriptFormat: 'v2' } : {}),
         interactionMode: active.interactionMode,
         activeToolGroups: active.activeToolGroups,
         runtimeMessageBudgetTokens: this.#runtimeMessageBudget(
@@ -4403,7 +4408,12 @@ export class AgentSessionService {
     interactionMode: AgentInteractionMode
   ): unknown[] {
     return agentToolEnvelope(
-      agentModelVisibleToolSpecs('writing', activeToolGroups, interactionMode)
+      agentModelVisibleToolSpecs(
+        'writing',
+        activeToolGroups,
+        interactionMode,
+        this.#manuscriptFormat
+      )
     )
   }
 

@@ -136,8 +136,6 @@ export interface SectionEditorHandle {
     bodyRequired: boolean
   }): Promise<void>
   releaseMutationBarrier(): void
-  exportNativeJson(): Promise<void>
-  exportMarkdown(): Promise<void>
   revealSearchTarget(target: ManuscriptSearchTargetContract): boolean
   revealBlock(blockId: string): boolean
   clearSearchTarget(): void
@@ -225,8 +223,6 @@ export const SectionEditor = forwardRef<SectionEditorHandle, SectionEditorProps>
         flush: () => session().flush(),
         finalFlush: (request) => session().finalFlush(request),
         releaseMutationBarrier: () => session().releaseMutationBarrier(),
-        exportNativeJson: () => session().exportNativeJson(),
-        exportMarkdown: () => session().exportMarkdown(),
         revealSearchTarget: (target) => session().revealSearchTarget(target),
         revealBlock: (blockId) => session().revealBlock(blockId),
         clearSearchTarget: () => session().clearSearchTarget(),
@@ -838,33 +834,6 @@ const SectionEditorSession = forwardRef<
     }
   }
 
-  const exportNativeJson = async (): Promise<void> => {
-    try {
-      await window.desktop.editor.exportNativeJson({
-        projectSessionId: props.projectSessionId,
-        sectionId: baseRef.current.sectionId
-      })
-    } catch (error) {
-      setSaveState('failed')
-      throw error
-    }
-  }
-
-  const exportMarkdown = async (): Promise<void> => {
-    try {
-      const revision = baseRef.current
-      await window.desktop.editor.exportMarkdown({
-        projectSessionId: props.projectSessionId,
-        sectionId: revision.sectionId,
-        sectionRevisionId: revision.sectionRevisionId,
-        contentHash: revision.contentHash
-      })
-    } catch (error) {
-      setSaveState('failed')
-      throw error
-    }
-  }
-
   useLayoutEffect(() => {
     mountedRef.current = true
     return () => {
@@ -965,8 +934,6 @@ const SectionEditorSession = forwardRef<
     releaseMutationBarrier() {
       setReadOnly(false)
     },
-    exportNativeJson,
-    exportMarkdown,
     revealSearchTarget(target) {
       if (target.kind === 'section_title' || target.kind === 'section_objective') return false
       searchTargetRef.current = target

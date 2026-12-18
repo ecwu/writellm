@@ -121,6 +121,10 @@ export function verifyInventoryPaths(paths) {
     'out/main/acp-mcp-stdio.js',
     'out/preload/index.js',
     'out/renderer/index.html',
+    'out/renderer/pdfjs/pdf.worker.mjs',
+    'out/renderer/pdfjs/cmaps/UniGB-UCS2-H.bcmap',
+    'out/renderer/pdfjs/standard_fonts/LiberationSans-Regular.ttf',
+    'out/renderer/pdfjs/wasm/openjpeg_nowasm_fallback.js',
     'node_modules/@silvia-odwyer/photon-node/photon_rs.js',
     'node_modules/@silvia-odwyer/photon-node/photon_rs_bg.wasm'
   ]

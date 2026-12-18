@@ -33,10 +33,11 @@ import { ParsedDocumentViewer } from './parsed-document-viewer'
 
 async function copyCitation(
   citationKey: string,
-  onError: (message: string) => void
+  onError: (message: string) => void,
+  v2 = false
 ): Promise<void> {
   try {
-    await navigator.clipboard.writeText(`[@${citationKey}]`)
+    await navigator.clipboard.writeText(v2 ? `\\cite{${citationKey}}` : `[@${citationKey}]`)
   } catch (err) {
     reportRendererOperationError(err, 'knowledge-manager')
     onError('The citation could not be copied.')
@@ -44,8 +45,9 @@ async function copyCitation(
 }
 
 export function ReferenceDetails(props: {
+  v2?: boolean
   reference: ReferenceItem
-  onInsertCitation(citationKey: string): void
+  onInsertCitation?(citationKey: string): void
   onError(message: string): void
   onClose(): void
 }): React.JSX.Element {
@@ -107,12 +109,16 @@ export function ReferenceDetails(props: {
           </div>
         </div>
         <div className='flex flex-wrap content-start gap-2 md:w-48 md:flex-col'>
-          <Button onClick={() => void copyCitation(props.reference.citationKey, props.onError)}>
+          <Button
+            onClick={() => void copyCitation(props.reference.citationKey, props.onError, props.v2)}
+          >
             <Link2 /> Copy citation
           </Button>
           <Button
             variant='outline'
-            onClick={() => props.onInsertCitation(props.reference.citationKey)}
+            disabled={!props.onInsertCitation}
+            title={props.v2 ? 'Copy the citation to paste into LaTeX source' : undefined}
+            onClick={() => props.onInsertCitation?.(props.reference.citationKey)}
           >
             Insert in editor
           </Button>
@@ -136,6 +142,7 @@ function MetadataField(props: { label: string; value: string }): React.JSX.Eleme
 }
 
 export function KnowledgeDetails(props: {
+  v2?: boolean
   projectSessionId: string
   item: KnowledgeItem
   reference: ReferenceItem | undefined
@@ -147,7 +154,7 @@ export function KnowledgeDetails(props: {
   onOpen(): void
   onReveal(): void
   onDelete(): void
-  onInsertCitation(citationKey: string): void
+  onInsertCitation?(citationKey: string): void
   onClose(): void
   onError(message: string): void
 }): React.JSX.Element {
@@ -182,11 +189,16 @@ export function KnowledgeDetails(props: {
                 <Button
                   variant='outline'
                   size='sm'
-                  onClick={() => void copyCitation(reference.citationKey, props.onError)}
+                  onClick={() => void copyCitation(reference.citationKey, props.onError, props.v2)}
                 >
                   Copy citation
                 </Button>
-                <Button size='sm' onClick={() => props.onInsertCitation(reference.citationKey)}>
+                <Button
+                  size='sm'
+                  disabled={!props.onInsertCitation}
+                  title={props.v2 ? 'Copy the citation to paste into LaTeX source' : undefined}
+                  onClick={() => props.onInsertCitation?.(reference.citationKey)}
+                >
                   Insert in editor
                 </Button>
               </>

@@ -9,6 +9,15 @@ import type { DesktopApi } from './desktop-api'
 import { invokeIpcEndpoint } from './ipc-endpoint'
 
 export const manuscriptApi: DesktopApi['manuscript'] = {
+  async getLayout(input) {
+    return invokeIpcEndpoint(ipcRenderer, manuscriptIpcEndpoints.getLayout, input)
+  },
+  async updateLayout(input) {
+    return invokeIpcEndpoint(ipcRenderer, manuscriptIpcEndpoints.updateLayout, input)
+  },
+  async copySection(input) {
+    return invokeIpcEndpoint(ipcRenderer, manuscriptIpcEndpoints.copySection, input)
+  },
   async workspace(input) {
     return invokeIpcEndpoint(ipcRenderer, manuscriptIpcEndpoints.workspace, input)
   },

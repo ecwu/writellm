@@ -19,6 +19,13 @@ const { FileMatcher } = builderRequire('app-builder-lib/out/fileMatcher.js') as 
 }
 const temporaryRoots: string[] = []
 
+const pdfPreviewAssets = [
+  'out/renderer/pdfjs/pdf.worker.mjs',
+  'out/renderer/pdfjs/cmaps/UniGB-UCS2-H.bcmap',
+  'out/renderer/pdfjs/standard_fonts/LiberationSans-Regular.ttf',
+  'out/renderer/pdfjs/wasm/openjpeg_nowasm_fallback.js'
+]
+
 const completeInventory = new Set([
   'package.json',
   'out/main/index.js',
@@ -32,6 +39,7 @@ const completeInventory = new Set([
   'out/renderer/audio/speech-capture.worklet.js',
   'out/renderer/assets/index-fixture.js',
   'out/renderer/assets/pdf.worker.min-fixture.mjs',
+  ...pdfPreviewAssets,
   'node_modules/better-sqlite3/package.json',
   'node_modules/pino/package.json',
   'node_modules/ws/package.json',
@@ -48,6 +56,12 @@ const completeInventory = new Set([
 describe('package inventory', () => {
   it('accepts the complete runtime inventory', () => {
     expect(() => verifyInventoryPaths(completeInventory)).not.toThrow()
+  })
+
+  it.each(pdfPreviewAssets)('rejects a package missing %s', (asset) => {
+    const inventory = new Set(completeInventory)
+    inventory.delete(asset)
+    expect(() => verifyInventoryPaths(inventory)).toThrow(`Package inventory is missing ${asset}`)
   })
 
   it('fails closed for missing workers, lazy dependencies, and source content', () => {

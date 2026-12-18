@@ -20,6 +20,8 @@ Status markers:
 
 ## Active and paused work
 
+- [ ] [Editor V2 platform qualification](current-plan.md#editor-v2-trial) under [ADR 098](adrs/098-editor-v2-rendering.md).
+
 - [x] [Knowledge and reference maintenance](history/implementation-log.md#2026-12-13-knowledge-and-reference-maintenance).
 
 - [x] Optional ACP harnesses beside Pi under [ADR 096](adrs/096-optional-acp-harnesses.md); source, live OpenCode/Codex, and full macOS arm64 packaged acceptance pass. Stage narrative and durable proposal outcomes remain readable across collapsed tools and reopen. The [capability matrix](audits/2026-12-08-acp-pi-capability-parity.md) records scope and limits.

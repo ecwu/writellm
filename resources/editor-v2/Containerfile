@@ -1,0 +1,12 @@
+ARG PYTHON_IMAGE
+FROM ${PYTHON_IMAGE} AS dependencies
+COPY wheels/ /wheels/
+COPY requirements.txt /compiler/requirements.txt
+RUN python3 -m pip install --no-index --no-cache-dir --require-hashes --find-links=/wheels --target=/dependencies -r /compiler/requirements.txt
+
+FROM ${PYTHON_IMAGE}
+COPY --from=dependencies /dependencies/ /usr/local/lib/python3.13/site-packages/
+COPY --chmod=0555 tectonic /compiler/tectonic
+COPY --chmod=0444 runner.py fonts.conf bundle.zip /compiler/
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/python3", "-I", "/compiler/runner.py"]

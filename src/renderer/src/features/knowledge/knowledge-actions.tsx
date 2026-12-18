@@ -95,13 +95,7 @@ export function KnowledgeActions(props: {
       })
       setConversionPlan(null)
       if (result.sectionsChanged > 0) {
-        const affected = [
-          'manuscript-workspace',
-          'manuscript-section',
-          'manuscript-references',
-          'manuscript-preview',
-          'publication-preview'
-        ]
+        const affected = ['manuscript-workspace', 'manuscript-section', 'manuscript-references']
         await Promise.all(
           affected.map((key) =>
             queryClient.invalidateQueries({ queryKey: [key, projectSessionId] })

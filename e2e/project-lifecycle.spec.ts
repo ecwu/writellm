@@ -1,4 +1,10 @@
-import { openAppMenu, clickAppMenuItem, expectAppMenuItem, expectAppMenu } from './application-menu'
+import {
+  pressAppShortcut,
+  openAppMenu,
+  clickAppMenuItem,
+  expectAppMenuItem,
+  expectAppMenu
+} from './application-menu'
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -862,16 +868,19 @@ test(
       await editor.click()
       await launched.page.keyboard.type('Export final flush')
 
-      await openAppMenu(launched.page, 'Project')
-      await clickAppMenuItem(launched.page, 'Export native manuscript…', false)
-      const nativeCompletion = launched.page.getByRole('dialog', {
-        name: 'Manuscript exported'
+      await pressAppShortcut(launched.page, 'ControlOrMeta+s')
+      await launched.page.evaluate(async () => {
+        const projectSessionId = (await window.desktop.projects.lifecycle()).activeProject
+          ?.projectSessionId
+        if (!projectSessionId) throw new Error('Project session missing')
+        await window.desktop.projects.exportManuscript({ projectSessionId, kind: 'native' })
       })
-      await expect(nativeCompletion).toContainText('Native manuscript')
-      await nativeCompletion.getByRole('button', { name: 'Done', exact: true }).click()
-
       await openAppMenu(launched.page, 'Project')
-      await clickAppMenuItem(launched.page, 'Export Markdown manuscript…', false)
+      await clickAppMenuItem(launched.page, 'Export…')
+      const dialog = launched.page.getByRole('dialog', { name: 'Export manuscript' })
+      await dialog.getByRole('combobox', { name: 'Format' }).click()
+      await launched.page.getByRole('option', { name: 'Markdown (.md)' }).click()
+      await dialog.getByRole('button', { name: /^Export Markdown/ }).click()
       const markdownCompletion = launched.page.getByRole('dialog', {
         name: 'Manuscript exported'
       })

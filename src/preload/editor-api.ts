@@ -10,6 +10,13 @@ import type { DesktopApi } from './desktop-api'
 import { invokeIpcEndpoint } from './ipc-endpoint'
 
 export const editorApi: DesktopApi['editor'] = {
+  async editorV2(input) {
+    const endpoint =
+      input.request.action === 'save' && input.request.flushToken
+        ? editorIpcEndpoints.editorV2Flush
+        : editorIpcEndpoints.editorV2
+    return invokeIpcEndpoint(ipcRenderer, endpoint, input)
+  },
   async loadSection(input) {
     return invokeIpcEndpoint(ipcRenderer, editorIpcEndpoints.loadSection, input)
   },

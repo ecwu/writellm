@@ -12,6 +12,10 @@ import {
 import type { ProjectDatabase } from '../project/project-database'
 import type { RetrievalService } from './retrieval-service'
 import { decodeStoredSectionContent } from '../manuscript/content'
+import {
+  decodeTexSectionContent,
+  TEX_SECTION_SCHEMA_VERSION
+} from '../manuscript/tex-section-content'
 
 const MAX_LINEAGE_REVISIONS = 1_000
 const MAX_CITATION_IDS = 200
@@ -23,6 +27,7 @@ interface LineageRow {
   section_id: string
   prior_revision_id: string | null
   content_json: string
+  content_hash: string
   content_schema_version: number
   content_body_retained: number
   agent_proposal_id: string | null
@@ -49,13 +54,13 @@ export async function resolveReadableCitation(options: {
     const rows = database
       .prepare(
         `WITH RECURSIVE lineage AS (
-           SELECT section_revision_id, section_id, prior_revision_id, content_json,
+           SELECT section_revision_id, section_id, prior_revision_id, content_json,content_hash,
                   content_schema_version, content_body_retained, agent_proposal_id, 0 AS depth
              FROM section_revisions
             WHERE section_revision_id = ?
            UNION ALL
            SELECT prior.section_revision_id, prior.section_id, prior.prior_revision_id,
-                  prior.content_json, prior.content_schema_version, prior.content_body_retained,
+                  prior.content_json,prior.content_hash, prior.content_schema_version, prior.content_body_retained,
                   prior.agent_proposal_id,
                   lineage.depth + 1
              FROM section_revisions AS prior
@@ -86,12 +91,20 @@ export async function resolveReadableCitation(options: {
         referenceKnowledgeItemIds: new Set<string>()
       } satisfies ProvenanceCollection
     }
-    const document = decodeStoredSectionContent(
-      current.content_json,
-      current.content_schema_version,
-      current.section_id
-    )
-    if (!documentContainsBlock(document, options.input.blockId)) {
+    const containsTarget =
+      current.content_schema_version === TEX_SECTION_SCHEMA_VERSION
+        ? decodeTexSectionContent(current.content_json, current.content_hash).some(
+            (fragment) => fragment.fragmentId === options.input.blockId
+          )
+        : documentContainsBlock(
+            decodeStoredSectionContent(
+              current.content_json,
+              current.content_schema_version,
+              current.section_id
+            ),
+            options.input.blockId
+          )
+    if (!containsTarget) {
       return {
         groups: [],
         limited: false,

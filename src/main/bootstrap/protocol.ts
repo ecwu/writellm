@@ -8,6 +8,10 @@ export const PDF_ASSET_SCHEME = 'writellm-pdf-asset'
 export function registerAppScheme(): void {
   protocol.registerSchemesAsPrivileged([
     {
+      scheme: 'writellm-preview',
+      privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
+    },
+    {
       scheme: APP_SCHEME,
       privileges: {
         standard: true,

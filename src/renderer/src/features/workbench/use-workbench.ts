@@ -1,17 +1,14 @@
 import { reportRendererOperationError as reportWorkbenchError } from '../../diagnostics'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import {
-  contentTabId,
-  type WorkbenchContent,
-  type WorkbenchTool,
-  type WorkbenchLayout
+import type {
+  WorkbenchContent,
+  WorkbenchTool,
+  WorkbenchLayout
 } from '../../../../shared/contracts/workbench'
 import type { NotebookChatSnapshot } from '../../../../shared/contracts/notebook'
+import { restoreContentTabs, tabId, type ContentTab } from './content-tabs'
 
-export type ContentTab = WorkbenchContent | { kind: 'notebook'; notebookId: string; number: number }
-export function tabId(tab: ContentTab): string {
-  return tab.kind === 'notebook' ? `notebook:${tab.notebookId}` : contentTabId(tab)
-}
+export { tabId, type ContentTab } from './content-tabs'
 export { reportRendererOperationError as reportWorkbenchError } from '../../diagnostics'
 export interface WorkbenchActions {
   flush(): Promise<boolean>
@@ -22,7 +19,8 @@ export interface WorkbenchActions {
 export function useWorkbench(
   projectSessionId: string,
   actions: React.RefObject<WorkbenchActions>,
-  onError: (message: string) => void
+  onError: (message: string) => void,
+  v2 = false
 ) {
   const [tabs, setTabs] = useState<ContentTab[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -50,21 +48,25 @@ export function useWorkbench(
   const serial = useRef<Promise<unknown>>(Promise.resolve())
   const saveSerial = useRef<Promise<void>>(Promise.resolve())
   const initialized = useRef(false)
+  const preserveStoredLayout = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const errorRef = useRef(onError)
   errorRef.current = onError
   const save = useCallback(
     async (closingToken?: string) => {
-      if (!initialized.current || !live.current) return
+      if (!initialized.current || !live.current || preserveStoredLayout.current) return
       if (timer.current) clearTimeout(timer.current)
       const current = state.current
       const retained = current.tabs.filter(
-        (tab): tab is WorkbenchContent => tab.kind !== 'notebook'
+        (tab): tab is WorkbenchContent => tab.kind !== 'notebook' && tab.kind !== 'manuscript'
       )
-      const activeTabId = retained.some((tab) => tabId(tab) === current.activeId)
-        ? current.activeId
-        : (recent.current.find((id) => retained.some((tab) => tabId(tab) === id)) ??
-          (retained[0] ? tabId(retained[0]) : null))
+      const activeTabId =
+        current.activeId === 'manuscript'
+          ? null
+          : retained.some((tab) => tabId(tab) === current.activeId)
+            ? current.activeId
+            : (recent.current.find((id) => retained.some((tab) => tabId(tab) === id)) ??
+              (retained[0] ? tabId(retained[0]) : null))
       const layout: WorkbenchLayout = {
         version: 1,
         tabs: retained,
@@ -129,6 +131,7 @@ export function useWorkbench(
   )
   const activate = useCallback(
     async (tab: ContentTab, flushed = false) => {
+      if (v2 && tab.kind === 'section') return false
       if ((!flushed && !(await actions.current.flush())) || !live.current) return false
       if (tab.kind === 'section') await actions.current.activateSection(tab.sectionId)
       if (!live.current) return false
@@ -136,12 +139,20 @@ export function useWorkbench(
       showTab(tab)
       return true
     },
-    [actions, showTab]
+    [actions, showTab, v2]
   )
   const open = useCallback((tab: ContentTab) => enqueue(() => activate(tab)), [activate, enqueue])
+  useEffect(() => {
+    if (!v2) return
+    const revealManuscript = (): void => {
+      if (state.current.activeId !== 'manuscript') void open({ kind: 'manuscript' })
+    }
+    window.addEventListener('writellm:render', revealManuscript)
+    return () => window.removeEventListener('writellm:render', revealManuscript)
+  }, [open, v2])
   const didActivateSection = useCallback(
-    (sectionId: string) => showTab({ kind: 'section', sectionId }),
-    [showTab]
+    (sectionId: string) => showTab(v2 ? { kind: 'manuscript' } : { kind: 'section', sectionId }),
+    [showTab, v2]
   )
   const newNotebook = useCallback(
     () =>
@@ -219,14 +230,16 @@ export function useWorkbench(
         if (!live.current) return
         tools.current = layout?.tools ?? null
         setInitialLayout(layout)
-        if (layout)
-          commit(layout.tabs, layout.activeTabId ?? (layout.tabs[0] ? tabId(layout.tabs[0]) : null))
+        const restored = restoreContentTabs(layout, v2)
+        preserveStoredLayout.current = restored.preserveStoredLayout
+        if (layout || v2) commit(restored.tabs, restored.activeId)
         initialized.current = true
         setReady(true)
       })
       .catch((err) => {
         reportWorkbenchError(err, 'workbench.layout.restore')
         if (live.current) {
+          if (v2) commit([{ kind: 'manuscript' }], 'manuscript')
           initialized.current = true
           setReady(true)
           errorRef.current(
@@ -239,7 +252,7 @@ export function useWorkbench(
       confirmation.current?.(false)
       if (timer.current) clearTimeout(timer.current)
     }
-  }, [commit, projectSessionId])
+  }, [commit, projectSessionId, v2])
   return {
     tabs,
     toolRequest,
@@ -269,6 +282,11 @@ export function useWorkbench(
     enqueue,
     openRecentSection() {
       return enqueue(async () => {
+        if (v2) {
+          return (await activate({ kind: 'manuscript' }))
+            ? ({ status: 'manuscript' } as const)
+            : ({ status: 'blocked' } as const)
+        }
         const tab = recent.current.flatMap((id) =>
           state.current.tabs.filter((item) => item.kind === 'section' && tabId(item) === id)
         )[0]

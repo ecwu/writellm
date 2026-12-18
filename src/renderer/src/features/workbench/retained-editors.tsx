@@ -75,8 +75,6 @@ export const RetainedEditors = forwardRef<
       releaseMutationBarrier: () => {
         for (const handle of handles.current.values()) handle.releaseMutationBarrier()
       },
-      exportNativeJson: () => current().exportNativeJson(),
-      exportMarkdown: () => current().exportMarkdown(),
       revealSearchTarget: (target) => current().revealSearchTarget(target),
       revealBlock: (id) => current().revealBlock(id),
       clearSearchTarget: () => {

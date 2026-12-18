@@ -47,7 +47,7 @@ export const citationFormatterRequestSchema = z
   })
   .strict()
 
-const citationFormatterSuccessSchema = z
+export const citationFormatterSuccessSchema = z
   .object({
     type: z.literal('citation-format-result'),
     requestId: z.uuid(),

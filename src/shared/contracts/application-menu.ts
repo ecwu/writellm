@@ -10,7 +10,6 @@ export const layoutTools = {
 } as const
 export const layoutPages = {
   knowledge: 'Knowledge',
-  preview: 'Preview',
   assets: 'Assets',
   checks: 'Checks'
 } as const
@@ -19,13 +18,9 @@ export const menuActions = {
   onOpen: { label: 'Open project', accelerator: 'Command+O' },
   onSave: { label: 'Save', accelerator: 'Command+S' },
   onClone: { label: 'Save As independent copy…' },
+  onConvertToV2: { label: 'Convert to an Editor V2 copy…' },
   onSaveTemplate: { label: 'Save as reusable template…' },
-  onExportNative: { label: 'Export native manuscript…' },
-  onExportMarkdown: { label: 'Export Markdown manuscript…' },
-  onExportPandoc: { label: 'Export Pandoc citation package…' },
-  onExportDocx: { label: 'Export Word manuscript…' },
-  onExportLatex: { label: 'Export LaTeX manuscript…' },
-  onExportPdf: { label: 'Export PDF manuscript…' },
+  onExport: { label: 'Export…', accelerator: 'Command+Shift+E' },
   onCreateSnapshot: { label: 'Create snapshot' },
   onRestoreSnapshot: { label: 'Restore snapshot' },
   onEnableVersionHistory: { label: 'Enable version history…' },
@@ -40,6 +35,12 @@ export const menuActions = {
   resetLayout: { label: 'Reset layout' }
 } as const
 export type MenuAction = keyof typeof menuActions
+export function menuActionLabel(action: MenuAction, format?: 'v1' | 'v2'): string {
+  const label = menuActions[action].label
+  if (format !== 'v2') return label
+  if (action === 'onSaveTemplate') return `${label.replace(/…$/u, '')} (V1 only)`
+  return label
+}
 export const menuCommandSchema = z.union([
   z
     .object({
@@ -53,14 +54,13 @@ export const menuCommandSchema = z.union([
       tool: z.enum(['outline', 'agent', 'find', 'references', 'writing_rules', 'comments'])
     })
     .strict(),
-  z
-    .object({ kind: z.literal('page'), page: z.enum(['knowledge', 'preview', 'assets', 'checks']) })
-    .strict()
+  z.object({ kind: z.literal('page'), page: z.enum(['knowledge', 'assets', 'checks']) }).strict()
 ])
 export type MenuCommand = z.infer<typeof menuCommandSchema>
 export const menuStateSchema = z
   .object({
     projectSessionId: z.string().uuid().nullable(),
+    manuscriptFormat: z.enum(['v1', 'v2']).optional(),
     ready: z.boolean(),
     busy: z.boolean(),
     modal: z.boolean(),
@@ -73,7 +73,7 @@ export const menuStateSchema = z
         tools: z
           .array(z.enum(['outline', 'agent', 'find', 'references', 'writing_rules', 'comments']))
           .max(6),
-        pages: z.array(z.enum(['knowledge', 'preview', 'assets', 'checks'])).max(4),
+        pages: z.array(z.enum(['knowledge', 'assets', 'checks'])).max(3),
         canCreateNotebook: z.boolean()
       })
       .strict()
@@ -103,6 +103,7 @@ export function menuCommandId(command: MenuCommand): string {
       : `page:${command.page}`
 }
 export function menuActionVisible(action: MenuAction, state: MenuState): boolean {
+  if (action === 'onConvertToV2') return state.hasProject && state.manuscriptFormat !== 'v2'
   if (action === 'onEnableVersionHistory') return state.versionHistoryState === 'uninitialized'
   if (action === 'onCreateCheckpoint') return state.versionHistoryState === 'ready'
   if (action === 'onOpenVersionHistory')
@@ -111,6 +112,11 @@ export function menuActionVisible(action: MenuAction, state: MenuState): boolean
 }
 export function menuCommandEnabled(command: MenuCommand, state: MenuState): boolean {
   if (!state.ready || state.modal) return false
+  if (
+    state.manuscriptFormat === 'v2' &&
+    ['tool:find', 'onOpenFind', 'onSaveTemplate'].includes(menuCommandId(command))
+  )
+    return false
   if (command.kind !== 'action') return !state.busy && state.hasProject && state.layout !== null
   const { action } = command
   if (!menuActionVisible(action, state)) return false

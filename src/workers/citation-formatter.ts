@@ -2,7 +2,7 @@ import { plugins } from '@citation-js/core'
 import '@citation-js/plugin-csl'
 import {
   citationFormatterRequestSchema,
-  citationFormatterResponseSchema,
+  citationFormatterSuccessSchema,
   type CitationFormatterRequest,
   type CitationFormatterResult
 } from '../shared/contracts/citation-formatting'
@@ -72,7 +72,7 @@ export function formatCitationSnapshot(raw: CitationFormatterRequest): CitationF
   if (parameters.bibliography_errors.length > 0) {
     throw new Error('CSL processor reported bibliography errors')
   }
-  return citationFormatterResponseSchema.parse({
+  return citationFormatterSuccessSchema.parse({
     type: 'citation-format-result',
     requestId: request.requestId,
     projectSessionId: request.projectSessionId,

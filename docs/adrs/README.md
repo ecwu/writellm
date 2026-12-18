@@ -17,11 +17,11 @@ file or history log for evidence.
 Earlier ADRs remain available for historical context. Their current-rule notes and the map below
 identify clauses that a later ADR replaced.
 
-## Editor V2 proposals
+## Editor V2
 
 The [PRD](../prds/editor-v2.md) describes the user experience and acceptance criteria.
 Review [097](097-editor-v2-manuscript.md) for manuscript authority, [098](098-editor-v2-rendering.md) for compiler access and [099](099-editor-v2-workflow.md) for review and manual edits.
-Each proposal lists its exceptions. No proposal supersedes a current decision before acceptance.
+Each decision limits its exceptions to V2.
 
 ## Supersession map
 
@@ -34,6 +34,7 @@ Each proposal lists its exceptions. No proposal supersedes a current decision be
 - [ADR 079](079-comment-acceptance-boundaries.md) replaces the quote-only mapping rule in [ADR 078](078-manuscript-comment-threads-and-agent-resolution.md).
 - [ADR 091](091-issue-19-endpoint-authority-and-compatibility.md) replaces the migration-batch wrapper, preserved per-handler session assertions, and synchronous rejection clauses in [ADR 088](088-typed-ipc-endpoints.md). It also adds canonical JSON compatibility profiles and stricter error-handling guard rules to [ADR 086](086-issue-18-engineering-quality.md).
 - [ADR 092](092-documentation-evidence-archive.md) amends the append-only history rule for one summary pass and archives verification evidence at a pinned commit.
+- [ADR 100](100-unified-output-and-reading.md) replaces the six separate export menu items, standalone `Preview` content tab, and global Publication Presets UI in [ADRs 030](030-xelatex-publication-profile.md), [031](031-main-owned-chromium-pdf-publication.md), [083](083-tabbed-docking-workbench.md), [084](084-macos-native-menu.md), [098](098-editor-v2-rendering.md), and [099](099-editor-v2-workflow.md) with one unified Export dialog, project-level Manuscript Layout, section copy, and a V2 lightweight reading view.
 
 Read a later ADR first when an earlier record names it in a `Current rule` note. Keep the earlier
 record for the original context and accepted alternatives.
@@ -145,9 +146,10 @@ No ADR 045 exists.
 | [094](094-speech-input.md) | Draft-only speech input, source selection, bounded binary IPC, and a dedicated background-worker instance. | Amended by 095 |
 | [095](095-purpose-model-defaults.md) | Explicit model defaults by purpose, migration of prior selections, and request recovery. | Current |
 | [096](096-optional-acp-harnesses.md) | Optional per-run ACP harnesses beside Pi, with constrained interaction profiles and shared Main authorization/review. | Current |
-| [097](097-editor-v2-manuscript.md) | Editor V2 source authority, format compatibility and copy conversion. | Proposed |
-| [098](098-editor-v2-rendering.md) | Editor V2 isolated TeX compilation, preview and publication. | Proposed |
-| [099](099-editor-v2-workflow.md) | Editor V2 Agent review, PDF navigation and occasional source edits. | Proposed |
+| [097](097-editor-v2-manuscript.md) | Editor V2 source authority, format compatibility and copy conversion. | Accepted |
+| [098](098-editor-v2-rendering.md) | Editor V2 isolated TeX compilation, preview and publication. | Accepted |
+| [099](099-editor-v2-workflow.md) | Editor V2 Agent review, PDF navigation and occasional source edits. | Partly replaced by 100 |
+| [100](100-unified-output-and-reading.md) | Unified Export dialog, project-level Manuscript Layout, section copy, Preview tab retirement, and V2 lightweight reading view. | Accepted |
 
 ## Dependency boundaries
 

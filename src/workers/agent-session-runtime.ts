@@ -33,7 +33,8 @@ export function prepareAgentSessionRuntime(request: AgentRunStart): PreparedAgen
   const initialTools = agentModelVisibleToolSpecs(
     request.toolProfile,
     request.activeToolGroups,
-    request.interactionMode
+    request.interactionMode,
+    request.manuscriptFormat
   )
   const currentRuntimeMessageBudgetTokens =
     request.runtimeMessageBudgetTokens ??

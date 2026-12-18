@@ -154,6 +154,48 @@ describe('AcpAgentSessionRuntime', () => {
     expect(onSessionId).toHaveBeenCalledExactlyOnceWith('native-plan')
   })
 
+  it('advertises V2 fragment tools to a capable ACP harness and pauses for review', async () => {
+    const args = {
+      format: 'v2',
+      sectionId: agentRunId,
+      baseRevisionId: modelRequestId,
+      operations: [{ type: 'insertFragment', source: 'Opening.', anchor: null, placement: 'start' }]
+    }
+    const startTurn = vi.fn(async (options: AcpTurnOptions) => {
+      expect(options.requireTools).toBe(true)
+      expect(
+        options.tools?.find(({ name }) => name === 'submit_section_change')?.parameters
+      ).toMatchObject({
+        properties: { format: { const: 'v2' } },
+        required: expect.arrayContaining(['baseRevisionId'])
+      })
+      await options.onToolRequest?.(
+        { toolCallId: 'v2-draft', toolName: 'submit_section_change', args, modelRequestId },
+        new AbortController().signal
+      )
+      return { sessionId: 'native-v2', stopReason: 'end_turn', transportMode: 'mcp-stdio' } as const
+    })
+    const runtime = new AcpAgentSessionRuntime({ projectRoot: '/project', log, startTurn })
+    const onTool = vi.fn(async (request: AgentToolRequest) =>
+      successfulToolResponse(request, {
+        proposal: { proposalId: nextModelRequestId, kind: 'section_patch', status: 'pending' },
+        application: { status: 'not_applied' },
+        continuation: 'pause_for_review',
+        warnings: []
+      })
+    )
+    const handle = runtime.beginSessionRun(
+      acpConfig(),
+      '',
+      runtimeInput(runtime, vi.fn(), { manuscriptFormat: 'v2', activeToolGroups: ['section'] }),
+      new AbortController().signal,
+      vi.fn(),
+      onTool
+    )
+    await expect(handle.completion).resolves.toEqual({ outcome: 'awaiting_review' })
+    expect(onTool.mock.calls[0]?.[0]).toMatchObject({ toolName: 'submit_section_change', args })
+  })
+
   it('closes each model call before Main authorizes a structured tool continuation', async () => {
     let authorized: unknown
     const startTurn = vi.fn(async (options: AcpTurnOptions) => {

@@ -6,6 +6,7 @@ import {
   projectLifecycleSnapshotSchema,
   projectNameSchema,
   type CheckpointEntry,
+  type ManuscriptFormat,
   type ProjectLifecycleSnapshot,
   type ProjectLifecycleState,
   type ProjectOpenRecoveryReason,
@@ -27,7 +28,7 @@ import {
   ProjectRuntime,
   type ProjectRuntimeOptions
 } from '../jobs/scheduler/project-runtime'
-import { type ProjectContext, toActiveProject } from './project-context'
+import { cleanupProjectCompilerTemp, type ProjectContext, toActiveProject } from './project-context'
 import {
   createProject,
   type CreateProjectOptions,
@@ -260,6 +261,7 @@ export interface ProjectManagerOptions {
 export interface CreateManagedProjectOptions {
   parentDirectory: string
   name: string
+  manuscriptFormat?: ManuscriptFormat
 }
 
 export class ProjectSessionError extends Error {
@@ -379,6 +381,7 @@ export class ProjectManager {
           applicationVersion: this.#applicationVersion,
           log: this.#logger as Logger,
           initialTitle: name,
+          manuscriptFormat: options.manuscriptFormat,
           lockOptions: this.#lockOptions
         })
         unopened = { projectId: created.manifest.projectId, writeLock: created.writeLock }
@@ -750,6 +753,7 @@ export class ProjectManager {
           projectRoot: canonicalRoot,
           candidateDatabase: options.candidateDatabase,
           projectId: manifest.projectId,
+          manuscriptFormat: manifest.manuscriptFormat,
           log: this.#logger
         })
         const restoredLock = writeLock
@@ -1181,6 +1185,9 @@ export class ProjectManager {
   ): Promise<PublishedManuscriptExport> {
     return this.#serialize(async () => {
       const context = this.assertActiveSession(projectSessionId)
+      if (context.manifest.manuscriptFormat === 'v2') {
+        throw new Error('Use Editor V2 manuscript export for this project')
+      }
       const controller = new AbortController()
       this.#activeManuscriptExport = { projectSessionId, controller }
       try {
@@ -1686,6 +1693,7 @@ export class ProjectManager {
             err
           )
         })
+      await cleanupProjectCompilerTemp(filesystem, this.#logger)
       await filesystem.removeTree(MANUSCRIPT_IMPORT_STAGING_DIRECTORY)
       this.#logger.info(
         {
@@ -1875,6 +1883,36 @@ export class ProjectManager {
       throw new Error('Project version history service is unavailable')
     }
     return context.versionHistory
+  }
+
+  withV2Barrier<T>(
+    sessionId: string,
+    run: (context: ProjectContext) => Promise<T>,
+    flush: boolean
+  ): Promise<T> {
+    return this.#serialize(async () => {
+      const context = this.assertActiveSession(sessionId)
+      const barrier = this.#snapshotBarrier(context, { skipEditorFlush: !flush })
+      await barrier.pauseMutations()
+      try {
+        await barrier.finalEditorFlush()
+        try {
+          await barrier.pauseFilePublishers()
+          return await run(context)
+        } finally {
+          await barrier
+            .resumeFilePublishers()
+            .catch((err) =>
+              this.#logger.error(
+                { event: 'project_manager.editor_v2.resume_publishers_failed', err, sessionId },
+                'Failed to resume project file publishers'
+              )
+            )
+        }
+      } finally {
+        await barrier.resumeMutations()
+      }
+    })
   }
 
   #snapshotBarrier(

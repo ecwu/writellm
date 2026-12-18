@@ -9,7 +9,7 @@ import {
   getWritingContextArgsSchema,
   readOutlineArgsSchema,
   readOutlineResultSchema,
-  readSectionArgsSchema,
+  readSectionRequestArgsSchema,
   readSectionResultSchema,
   searchManuscriptArgsSchema,
   searchManuscriptResultSchema,
@@ -32,9 +32,10 @@ import type {
 import { inspectTableContent, TableTransformError } from '../../shared/manuscript-table'
 import type { RetrievalService } from '../search/retrieval-service'
 import type { ReferenceLibraryService } from '../references/reference-library-service'
-import { AgentContextBuilder } from './context'
+import { AgentContextBuilder, toSectionSummary } from './context'
 import type { WritingSnapshot } from './context'
 import { executeCitationRead, executeKnowledgeSearch } from './knowledge-tools'
+import type { V2Section } from '../editor-v2/types'
 
 interface AgentReadToolResultMap {
   get_writing_context: WritingContextResult
@@ -128,7 +129,7 @@ export class MainAgentReadTools implements AgentReadToolExecutor {
       case 'read_outline':
         return this.#readOutline(readOutlineArgsSchema.parse(rawArgs), snapshot)
       case 'read_section':
-        return this.#readSection(readSectionArgsSchema.parse(rawArgs), snapshot)
+        return this.#readSection(readSectionRequestArgsSchema.parse(rawArgs), snapshot)
       case 'search_manuscript':
         return this.#searchManuscript(searchManuscriptArgsSchema.parse(rawArgs), snapshot)
       case 'search_knowledge': {
@@ -199,7 +200,7 @@ export class MainAgentReadTools implements AgentReadToolExecutor {
   }
 
   #readSection(
-    args: ReturnType<typeof readSectionArgsSchema.parse>,
+    args: ReturnType<typeof readSectionRequestArgsSchema.parse>,
     snapshot: WritingSnapshot
   ): ReadSectionResult {
     const snapshotEntry = snapshot.workspace.sections.find(
@@ -210,6 +211,13 @@ export class MainAgentReadTools implements AgentReadToolExecutor {
     }
     const section = snapshotEntry.section
     const revision = snapshotEntry.revision
+    const v2Section = snapshot.v2Sections?.get(revision.sectionRevisionId)
+    if (v2Section !== undefined) {
+      return this.#readV2Section(args, snapshot, snapshotEntry, v2Section)
+    }
+    if (args.view === 'source' || args.view === 'diagnostics') {
+      throw new AgentToolDomainError('invalid_arguments', 'This section uses block content')
+    }
     const content = snapshot.sectionContents.get(revision.sectionRevisionId)
     if (content === undefined)
       throw new AgentToolDomainError('conflict', 'Snapshot content expired')
@@ -311,6 +319,81 @@ export class MainAgentReadTools implements AgentReadToolExecutor {
     })
   }
 
+  #readV2Section(
+    args: ReturnType<typeof readSectionRequestArgsSchema.parse>,
+    snapshot: WritingSnapshot,
+    entry: WritingSnapshot['workspace']['sections'][number],
+    section: V2Section
+  ): ReadSectionResult {
+    const base = {
+      section: toSectionSummary(entry),
+      revisionId: section.revisionId,
+      blocks: [],
+      canonicalBlock: null,
+      canonicalFragment: null,
+      fragmentOffset: null,
+      nextFragmentOffset: null,
+      table: null,
+      missingBlockIds: [],
+      nextCursor: null,
+      totalBlocks: section.fragments.length
+    }
+    if (args.view === 'diagnostics') {
+      return { ...base, v2: { view: 'diagnostics', diagnostic: null } }
+    }
+    if (args.view === 'source') {
+      const fragment = section.fragments.find(({ fragmentId }) => fragmentId === args.fragmentId)
+      if (fragment === undefined || args.offset > fragment.source.length) {
+        throw new AgentToolDomainError('not_found', 'The requested fragment source is unavailable')
+      }
+      const end = args.offset + 16_384
+      return {
+        ...base,
+        v2: {
+          view: 'source',
+          fragmentId: fragment.fragmentId,
+          hash: sha256(fragment.source),
+          source: fragment.source.slice(args.offset, end),
+          offset: args.offset,
+          nextOffset: end < fragment.source.length ? end : null
+        }
+      }
+    }
+    if (args.view !== 'summary') {
+      throw new AgentToolDomainError('invalid_arguments', 'Use view source to read LaTeX fragments')
+    }
+    const offset = args.cursor === undefined ? 0 : decodeCursor(args.cursor, snapshot.snapshotId)
+    const requested = args.blockIds === undefined ? undefined : new Set(args.blockIds)
+    const indexed = section.fragments.map((fragment, ordinal) => ({ fragment, ordinal }))
+    const matching =
+      requested === undefined
+        ? indexed
+        : indexed.filter(({ fragment }) => requested.has(fragment.fragmentId))
+    const page = matching.slice(offset, offset + args.limit)
+    const found = new Set(matching.map(({ fragment }) => fragment.fragmentId))
+    return {
+      ...base,
+      v2: { view: 'summary' },
+      blocks: page.map(({ fragment, ordinal }) => ({
+        blockId: fragment.fragmentId,
+        blockType: 'latex',
+        parentBlockId: null,
+        depth: 0,
+        ordinal,
+        text: fragment.source.slice(0, 512),
+        textTruncated: fragment.source.length > 512,
+        blockHash: sha256(fragment.source),
+        childBlockIds: [],
+        hasRichContent: true
+      })),
+      missingBlockIds: args.blockIds?.filter((id) => !found.has(id)) ?? [],
+      nextCursor:
+        offset + page.length < matching.length && requested === undefined
+          ? encodeCursor(snapshot.snapshotId, offset + page.length)
+          : null
+    }
+  }
+
   #searchManuscript(
     args: ReturnType<typeof searchManuscriptArgsSchema.parse>,
     snapshot: WritingSnapshot
@@ -320,9 +403,12 @@ export class MainAgentReadTools implements AgentReadToolExecutor {
     for (const entry of snapshot.workspace.sections) {
       if (allowed.size > 0 && !allowed.has(entry.section.sectionId)) continue
       const revision = entry.revision
+      const v2 = snapshot.v2Sections?.get(revision.sectionRevisionId)
       const content = snapshot.sectionContents.get(revision.sectionRevisionId)
-      if (content === undefined) continue
-      for (const block of flattenBlocks(content)) {
+      const blocks =
+        v2?.fragments.map(({ fragmentId, source }) => ({ blockId: fragmentId, text: source })) ??
+        (content === undefined ? [] : flattenBlocks(content))
+      for (const block of blocks) {
         const matchRanges = findProjectionMatches(block.text, args.query, false)
           .matches.slice(0, 100)
           .map(({ from, to }): [number, number] => [from, to])

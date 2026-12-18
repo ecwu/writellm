@@ -1,6 +1,7 @@
 import { mkdir, realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { Logger } from 'pino'
+import type { ManuscriptFormat } from '../../shared/contracts/projects'
 import {
   createProjectManifest,
   writeProjectManifest,
@@ -50,6 +51,7 @@ export interface CreateProjectOptions {
   applicationVersion: string
   log: Logger
   initialTitle?: string
+  manuscriptFormat?: ManuscriptFormat
   lockOptions?: Omit<ProjectLockOptions, 'logger'>
   /** Test seam for manifest publication failures. */
   publishManifest?: (projectRoot: string, manifest: ProjectManifest) => Promise<void>
@@ -164,7 +166,7 @@ export async function createProject(options: CreateProjectOptions): Promise<Crea
       logger: options.log
     })
 
-    const manifest = createProjectManifest()
+    const manifest = createProjectManifest({ manuscriptFormat: options.manuscriptFormat })
     projectId = manifest.projectId
 
     projectDatabase = await initializeProjectDatabase({

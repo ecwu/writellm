@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { editorV2InputSchema, editorV2ResultSchema } from './editor-v2'
 import { IPC_CHANNELS } from './channels'
 import {
   editorFlushAckInputSchema,
@@ -35,6 +36,18 @@ import type { EditorFlushRequest } from './manuscript'
 
 /** Typed editor IPC boundaries. Flush lifecycle channels keep explicit subscription semantics. */
 export const editorIpcEndpoints = {
+  editorV2: defineIpcEndpoint({
+    channel: IPC_CHANNELS.editorV2,
+    input: editorV2InputSchema,
+    output: editorV2ResultSchema,
+    session: 'active'
+  }),
+  editorV2Flush: defineIpcEndpoint({
+    channel: IPC_CHANNELS.editorV2Flush,
+    input: editorV2InputSchema,
+    output: editorV2ResultSchema,
+    session: 'none'
+  }),
   loadSection: defineIpcEndpoint({
     channel: IPC_CHANNELS.editorLoadSection,
     input: loadSectionInputSchema,
@@ -136,7 +149,10 @@ export const editorIpcEndpoints = {
 
 type EditorEndpointApi = IpcEndpointApi<typeof editorIpcEndpoints>
 
-export type EditorIpcApi = Omit<EditorEndpointApi, 'subscribeFlush' | 'unsubscribeFlush'> & {
+export type EditorIpcApi = Omit<
+  EditorEndpointApi,
+  'subscribeFlush' | 'unsubscribeFlush' | 'editorV2Flush'
+> & {
   subscribeFlush(
     input: Omit<IpcEndpointInput<typeof editorIpcEndpoints.subscribeFlush>, 'subscriptionId'>,
     listener: (request: EditorFlushRequest) => void

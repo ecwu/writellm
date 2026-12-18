@@ -2,6 +2,8 @@ import { z } from 'zod'
 
 export const projectIdSchema = z.uuid()
 export const projectSessionIdSchema = z.uuid()
+export const manuscriptFormatSchema = z.enum(['v1', 'v2'])
+export type ManuscriptFormat = z.infer<typeof manuscriptFormatSchema>
 
 const windowsReservedProjectNames = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
 const invalidProjectNameCharacters = new Set(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
@@ -32,7 +34,8 @@ export const projectNameSchema = z
 export const projectCreateInputSchema = z
   .object({
     name: projectNameSchema,
-    templateId: z.uuid().optional()
+    templateId: z.uuid().optional(),
+    manuscriptFormat: manuscriptFormatSchema.optional()
   })
   .strict()
 
@@ -73,7 +76,8 @@ export const activeProjectSchema = z
   .object({
     projectId: projectIdSchema,
     projectSessionId: projectSessionIdSchema,
-    displayName: z.string().trim().min(1).max(255)
+    displayName: z.string().trim().min(1).max(255),
+    manuscriptFormat: manuscriptFormatSchema.optional()
   })
   .strict()
 

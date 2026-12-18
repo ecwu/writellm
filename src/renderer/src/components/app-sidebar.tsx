@@ -1,4 +1,7 @@
 import { useEmbeddedWorkspace } from '@/features/workbench/embedded-workspace'
+import { outlinePreviewGroups, previewGroupsToText } from '@/features/manuscript/metadata-preview'
+import { SectionCopy } from '@/features/manuscript/section-copy'
+import { useManuscriptCopy } from '@/features/manuscript/copy-manuscript-text'
 import type {
   ManuscriptReferenceEntry,
   ManuscriptReferenceIndex,
@@ -14,6 +17,7 @@ import {
   Circle,
   CircleDot,
   ClipboardList,
+  Copy,
   FileText,
   LibraryBig,
   NotebookPen,
@@ -44,7 +48,6 @@ import {
 
 export type WorkspaceKind =
   | 'manuscript'
-  | 'preview'
   | 'knowledge'
   | 'notebook'
   | 'checks'
@@ -56,6 +59,8 @@ export type WorkspaceKind =
 
 interface AppSidebarProps extends React.ComponentProps<typeof Sidebar> {
   toolOnly?: boolean
+  v2?: boolean
+  projectSessionId: string
   projectName: string
   workspace: ManuscriptWorkspace | undefined
   references: ManuscriptReferenceIndex
@@ -66,7 +71,6 @@ interface AppSidebarProps extends React.ComponentProps<typeof Sidebar> {
   onSelectSection(sectionId: string): void
   onOpenBrief(): void
   onOpenOutlineEditor(): void
-  onOpenPreview(): void
   onOpenKnowledge(): void
   onOpenNotebook?(): void
   onOpenChecks(): void
@@ -86,6 +90,8 @@ interface AppSidebarProps extends React.ComponentProps<typeof Sidebar> {
 
 export function AppSidebar({
   toolOnly = false,
+  v2 = false,
+  projectSessionId,
   projectName,
   workspace,
   references,
@@ -96,7 +102,6 @@ export function AppSidebar({
   onSelectSection,
   onOpenBrief,
   onOpenOutlineEditor,
-  onOpenPreview,
   onOpenKnowledge,
   onOpenNotebook,
   onOpenChecks,
@@ -116,6 +121,7 @@ export function AppSidebar({
 }: AppSidebarProps): React.JSX.Element {
   const { isMobile, openMobile, setOpen, setOpenMobile } = useSidebar()
   const findWasOpenOnMobileRef = useRef(false)
+  const { copy, copying } = useManuscriptCopy('manuscript.outline.copy', projectSessionId)
 
   useEffect(() => {
     if (toolOnly || !['find', 'writing_rules', 'references', 'comments'].includes(activeWorkspace))
@@ -145,7 +151,25 @@ export function AppSidebar({
           <PanelIconButton label='Brief' onClick={onOpenBrief}>
             <ClipboardList />
           </PanelIconButton>
-          <PanelIconButton label='Edit outline' onClick={onOpenOutlineEditor}>
+          <PanelIconButton
+            label='Copy outline'
+            disabled={copying || !workspace?.sections.length}
+            onClick={() => {
+              if (!workspace?.sections.length) return
+              const sections = workspace.sections.map(({ section }) => section)
+              void copy(() => ({
+                text: previewGroupsToText(outlinePreviewGroups(sections)),
+                success: 'Outline copied.'
+              }))
+            }}
+          >
+            <Copy />
+          </PanelIconButton>
+          <PanelIconButton
+            label={v2 ? 'Outline changes require Agent review' : 'Edit outline'}
+            disabled={v2}
+            onClick={onOpenOutlineEditor}
+          >
             <Pencil />
           </PanelIconButton>
         </SidebarHeader>
@@ -185,13 +209,14 @@ export function AppSidebar({
                   {workspace?.sections.map(({ section, revision }) => (
                     <SidebarMenuItem
                       key={section.sectionId}
+                      className='flex items-center'
                       style={{
                         paddingLeft: `${Math.min(5, Math.max(0, section.level - 1)) * 12}px`
                       }}
                     >
                       <SidebarMenuButton
                         isActive={section.sectionId === activeSectionId}
-                        className='min-w-0'
+                        className='min-w-0 flex-1'
                         data-testid={`outline-section-${section.sectionId}`}
                         onClick={() => onSelectSection(section.sectionId)}
                       >
@@ -204,6 +229,11 @@ export function AppSidebar({
                           {revision.wordCount}
                         </span>
                       </SidebarMenuButton>
+                      <SectionCopy
+                        projectSessionId={projectSessionId}
+                        sectionId={section.sectionId}
+                        format={v2 ? 'v2' : 'v1'}
+                      />
                     </SidebarMenuItem>
                   ))}
                 </SidebarMenu>
@@ -215,7 +245,11 @@ export function AppSidebar({
                       <FileText />
                     </EmptyMedia>
                     <EmptyTitle className='text-sm'>No sections yet</EmptyTitle>
-                    <EmptyDescription>Create a section to start the outline.</EmptyDescription>
+                    <EmptyDescription>
+                      {v2
+                        ? 'Ask the Agent to draft an outline.'
+                        : 'Create a section to start the outline.'}
+                    </EmptyDescription>
                   </EmptyHeader>
                 </Empty>
               ) : null}
@@ -236,8 +270,8 @@ export function AppSidebar({
     >
       <div className='flex min-h-0 flex-1'>
         <WorkspaceRail
+          v2={v2}
           activeWorkspace={activeWorkspace}
-          onOpenPreview={onOpenPreview}
           onOpenKnowledge={onOpenKnowledge}
           onOpenNotebook={onOpenNotebook}
           onOpenChecks={onOpenChecks}
@@ -347,10 +381,10 @@ function SidebarStatusIcon({ status }: { status: SectionStatus }): React.JSX.Ele
 }
 
 export function WorkspaceRail(props: {
+  v2?: boolean
   agentOpen?: boolean
   onToggleAgent?(): void
   activeWorkspace: WorkspaceKind
-  onOpenPreview(): void
   onOpenKnowledge(): void
   onOpenNotebook?(): void
   onOpenChecks(): void
@@ -415,18 +449,6 @@ export function WorkspaceRail(props: {
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton
-                  aria-label='Preview'
-                  tooltip={{ children: 'Preview', hidden: false }}
-                  isActive={props.activeWorkspace === 'preview'}
-                  className='px-2.5 md:px-2'
-                  onClick={props.onOpenPreview}
-                >
-                  <FileText />
-                  <span>Preview</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
                   aria-label='Comments'
                   tooltip={{ children: 'Comments', hidden: false }}
                   isActive={props.activeWorkspace === 'comments'}
@@ -440,6 +462,7 @@ export function WorkspaceRail(props: {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   aria-label='Find'
+                  disabled={props.v2}
                   tooltip={{ children: 'Find', hidden: false }}
                   isActive={props.activeWorkspace === 'find'}
                   className='px-2.5 md:px-2'

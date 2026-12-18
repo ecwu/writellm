@@ -646,6 +646,13 @@ The backup source connection remains write-quiescent until backup completion. `q
 
 ## Manuscript Domain
 
+### Editor V2
+
+[ADR 097](adrs/097-editor-v2-manuscript.md) governs explicitly created or converted V2 projects. Each uses schema 6 LaTeX fragments and private durable drafts. Existing projects default to V1. BlockNote authority and block operations below apply to V1.
+[ADR 098](adrs/098-editor-v2-rendering.md) permits offline compilation only for validated, application-assembled V2 snapshots on qualified platforms. V2 publishes reviewed PDF bytes. V1 retains Chromium publication and the external compiler prohibition.
+[ADR 099](adrs/099-editor-v2-workflow.md) replaces section tabs and preview in V2 with one manuscript tab. Body, outline and image proposals require review under every approval preference. Manual submissions require successful preflight and matching draft and revision identities. All other process, evidence and session boundaries remain in force.
+[ADR 100](adrs/100-unified-output-and-reading.md) consolidates export into one `Export…` dialog across V1 and V2, retires the standalone `Preview` tab and global Publication Presets UI in favor of section-level copy and project-level `ManuscriptLayout` (`project_meta`, migration `0055`), adds a non-authoritative V2 lightweight reading view when no local compiler is active, and upgrades V2 LaTeX exports with readable filenames, ZIP/folder output, optional verified `references.bib`, submission `\cite{key}` mode, and single-file merging.
+
 ### Comment threads
 
 ADRs [078](adrs/078-manuscript-comment-threads-and-agent-resolution.md) and [079](adrs/079-comment-acceptance-boundaries.md) define project-local text-range discussion threads with `open` and `resolved`

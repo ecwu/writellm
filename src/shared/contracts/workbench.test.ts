@@ -8,6 +8,18 @@ const layout = {
   tools: null
 }
 describe('Workbench persistence boundary', () => {
+  it('retains the remaining tabs when restoring legacy layouts', () => {
+    const tabs = [{ kind: 'preview' }, ...layout.tabs]
+    for (const activeTabId of ['preview', layout.activeTabId])
+      expect(workbenchLayoutSchema.parse({ ...layout, tabs, activeTabId })).toEqual(layout)
+    expect(
+      workbenchLayoutSchema.parse({
+        ...layout,
+        tabs: [{ kind: 'preview' }],
+        activeTabId: 'preview'
+      })
+    ).toEqual({ ...layout, tabs: [], activeTabId: null })
+  })
   it('accepts only bounded local presentation state', () => {
     expect(workbenchLayoutSchema.parse(layout)).toEqual(layout)
     for (const extra of [

@@ -1,10 +1,19 @@
 import type Database from 'better-sqlite3'
-import type { BlockNoteDocument } from '../../shared/contracts/manuscript'
+import type { V2Fragment } from '../../shared/contracts/editor-v2'
+import { ManuscriptDomainError, type BlockNoteDocument } from '../../shared/contracts/manuscript'
 import type { PreparedSectionContent } from './content'
 import { prepareSectionContent } from './content'
-import { recordRevisionAssetReferences } from './asset-service'
+import { collectReferencedAssetIds, recordRevisionAssetIds } from './asset-service'
 import { cachedStatement } from '../db/statement-cache'
 import type { SectionRevisionTable, SectionStatus, SectionTable } from '../project/database-types'
+import {
+  joinTexFragments,
+  prepareTexSectionContent,
+  summarizeTexSectionContent
+} from './tex-section-content'
+
+type PreparedTexSectionContent = ReturnType<typeof prepareTexSectionContent> &
+  ReturnType<typeof summarizeTexSectionContent>
 
 export interface SectionRevisionWriteInput {
   revisionId: string
@@ -14,11 +23,28 @@ export interface SectionRevisionWriteInput {
   sourceClass: SectionRevisionTable['source_class']
   content?: BlockNoteDocument
   prepared?: PreparedSectionContent
+  fragments?: V2Fragment[]
   priorRevisionId: string | null
   agentRunId: string | null
   agentToolCallId: string | null
   agentProposalId: string | null
   createdAt: string
+}
+
+export function manuscriptFormat(database: Database.Database): 'v1' | 'v2' {
+  const format = cachedStatement(
+    database,
+    'SELECT manuscript_format FROM project_meta WHERE singleton_id = 1',
+    { pluck: true }
+  ).get()
+  if (format !== 'v1' && format !== 'v2') throw new Error('Unsupported manuscript format')
+  return format
+}
+
+export function assertBlockNoteManuscript(database: Database.Database): void {
+  if (manuscriptFormat(database) !== 'v1') {
+    throw new Error('This operation requires a BlockNote manuscript')
+  }
 }
 
 export interface SectionInsertInput {
@@ -84,14 +110,25 @@ export const SectionRepository = {
   insertRevision(
     database: Database.Database,
     input: SectionRevisionWriteInput
-  ): PreparedSectionContent {
-    const prepared =
-      input.prepared ??
-      (input.content === undefined
-        ? (() => {
-            throw new TypeError('Section revision content is required')
-          })()
-        : prepareSectionContent(input.content, input.sectionId))
+  ): PreparedSectionContent | PreparedTexSectionContent {
+    const format = manuscriptFormat(database)
+    let prepared: PreparedSectionContent | PreparedTexSectionContent
+    let assetIds: Set<string>
+    if (input.fragments !== undefined) {
+      if (format !== 'v2' || input.prepared !== undefined || input.content !== undefined) {
+        throw new Error('LaTeX revisions require a LaTeX manuscript')
+      }
+      const content = prepareTexSectionContent(input.fragments)
+      prepared = { ...content, ...summarizeTexSectionContent(joinTexFragments(content.fragments)) }
+      assetIds = prepared.assetIds
+    } else {
+      if (format !== 'v1') throw new Error('BlockNote revisions require a BlockNote manuscript')
+      if (input.prepared === undefined && input.content === undefined) {
+        throw new TypeError('Section revision content is required')
+      }
+      prepared = input.prepared ?? prepareSectionContent(input.content, input.sectionId)
+      assetIds = collectReferencedAssetIds(prepared.content)
+    }
     cachedStatement(
       database,
       `INSERT INTO section_revisions (
@@ -118,7 +155,7 @@ export const SectionRepository = {
       input.agentProposalId,
       input.createdAt
     )
-    recordRevisionAssetReferences(database, input.revisionId, prepared.content, input.createdAt)
+    recordRevisionAssetIds(database, input.revisionId, assetIds, input.createdAt)
     return prepared
   },
 
@@ -218,6 +255,17 @@ export const SectionRepository = {
   },
 
   tombstone(database: Database.Database, sectionId: string, deletedAt: string): boolean {
+    if (
+      manuscriptFormat(database) === 'v2' &&
+      cachedStatement(database, 'SELECT 1 FROM section_drafts WHERE section_id = ?').get(
+        sectionId
+      ) !== undefined
+    ) {
+      throw new ManuscriptDomainError(
+        'section_deletion_blocked',
+        'Discard or submit the section draft before deleting the section'
+      )
+    }
     const result = cachedStatement(
       database,
       `UPDATE sections SET deleted_at = ?, updated_at = ?

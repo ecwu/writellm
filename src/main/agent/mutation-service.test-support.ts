@@ -31,7 +31,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true })))
 })
 
-export async function fixture() {
+export async function fixture(manuscriptFormat?: 'v2') {
   const root = await mkdtemp(join(tmpdir(), 'writellm-mutations-'))
   roots.push(root)
   const projectRoot = join(root, 'project')
@@ -40,7 +40,8 @@ export async function fixture() {
     format: 'writellm-project',
     formatVersion: 1,
     projectId: '019c6a5c-8d34-7a8e-a602-3d37a52dc704',
-    createdAt: '2026-07-21T00:00:00.000Z'
+    createdAt: '2026-07-21T00:00:00.000Z',
+    ...(manuscriptFormat === undefined ? {} : { manuscriptFormat })
   }
   const database = await initializeProjectDatabase({
     projectRoot,
@@ -76,6 +77,37 @@ export async function fixture() {
     manifest,
     service,
     writingTasks,
+    sectionRead(result: unknown) {
+      sequence += 1
+      database.immediate((native) =>
+        native
+          .prepare(
+            `INSERT INTO agent_events (
+             agent_event_id, agent_session_id, agent_run_id, sequence, type, payload_json,
+             model_request_id, created_at
+           ) VALUES (?, ?, ?, ?, 'tool_result', ?, ?, ?)`
+          )
+          .run(
+            `019d0000-0000-4000-8000-${String(sequence).padStart(12, '0')}`,
+            agentSessionId,
+            agentRunId,
+            sequence,
+            JSON.stringify({
+              toolCallId: `read-${sequence}`,
+              toolName: 'read_section',
+              isError: false,
+              result,
+              error: null,
+              citationIds: [],
+              knowledgeItemIds: [],
+              parseRevisionIds: [],
+              timestamp: sequence
+            }),
+            modelRequestId,
+            '2026-07-21T00:00:00.000Z'
+          )
+      )
+    },
     toolCall(
       toolName:
         | 'submit_brief_change'

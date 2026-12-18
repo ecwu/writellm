@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type { Logger } from 'pino'
-import { SECTION_CONTENT_SCHEMA_VERSION } from '../../shared/contracts/manuscript'
+import { manuscriptFormatSchema, type ManuscriptFormat } from '../../shared/contracts/projects'
 import { createVerifiedDatabaseBackup, cleanupMigrationBackups } from '../db/backup'
 import type { OpenedDatabase } from '../db/open-database'
 import { openDatabase } from '../db/open-database'
 import { hasPendingMigrations, readMigrationState, validateMigrationState } from '../db/migrations'
+import { SectionRepository, manuscriptFormat } from '../manuscript/section-repository'
 import type { ProjectDatabaseSchema } from './database-types'
 import { projectMigrations } from './migrations'
 import type { ProjectManifest } from './project-manifest'
@@ -20,6 +21,42 @@ export const PROJECT_DATABASE_APPLICATION_ID = 0x574c5052
 export const PROJECT_SCHEMA_VERSION = projectMigrations.at(-1)?.version ?? 0
 
 export type ProjectDatabase = OpenedDatabase<ProjectDatabaseSchema>
+
+export function readProjectManuscriptFormat(
+  database: Database.Database,
+  schemaVersion: number
+): ManuscriptFormat {
+  if (schemaVersion < 54) return 'v1'
+  return manuscriptFormat(database)
+}
+
+export function validateProjectManuscriptFormat(
+  database: Database.Database,
+  expected: ManuscriptFormat,
+  schemaVersion: number
+): void {
+  if (readProjectManuscriptFormat(database, schemaVersion) !== expected) {
+    throw new Error('Project manifest and database manuscript formats do not match')
+  }
+  if (schemaVersion < 6) return
+  const unsupportedRevision = database
+    .prepare(
+      expected === 'v2'
+        ? 'SELECT 1 FROM section_revisions WHERE content_schema_version <> 6 LIMIT 1'
+        : 'SELECT 1 FROM section_revisions WHERE content_schema_version NOT BETWEEN 1 AND 5 LIMIT 1'
+    )
+    .get()
+  if (unsupportedRevision !== undefined) {
+    throw new Error('Project revision schema does not match the project manuscript format')
+  }
+  if (
+    expected === 'v1' &&
+    schemaVersion >= 54 &&
+    database.prepare('SELECT 1 FROM section_drafts LIMIT 1').get() !== undefined
+  ) {
+    throw new Error('Project drafts do not match the project manuscript format')
+  }
+}
 
 function validateProjectIdentity(database: Database.Database, manifest: ProjectManifest): void {
   const applicationId = database.pragma('application_id', { simple: true }) as number
@@ -37,6 +74,11 @@ function validateProjectIdentity(database: Database.Database, manifest: ProjectM
   if (projectId !== manifest.projectId) {
     throw new Error('Project manifest and database identity do not match')
   }
+  const { schemaVersion } = validateMigrationState(database, {
+    databaseRole: 'project',
+    migrations: projectMigrations
+  })
+  validateProjectManuscriptFormat(database, manifest.manuscriptFormat ?? 'v1', schemaVersion)
 }
 
 export async function initializeProjectDatabase(options: {
@@ -67,88 +109,62 @@ export async function initializeProjectDatabase(options: {
     const manuscriptBriefId = randomUUID()
     const sectionId = randomUUID()
     const sectionRevisionId = randomUUID()
+    const format = manuscriptFormatSchema.parse(options.manifest.manuscriptFormat ?? 'v1')
 
-    await database.kysely.transaction().execute(async (transaction) => {
-      await transaction
-        .insertInto('project_meta')
-        .values({
-          singleton_id: 1,
-          project_id: options.manifest.projectId,
-          created_at: options.manifest.createdAt,
-          updated_at: now
-        })
-        .execute()
-      await transaction
-        .insertInto('manuscripts')
-        .values({
-          manuscript_id: manuscriptId,
-          project_id: options.manifest.projectId,
-          is_primary: 1,
-          outline_version: 1,
-          created_at: now,
-          updated_at: now
-        })
-        .execute()
-      await transaction
-        .insertInto('manuscript_briefs')
-        .values({
-          manuscript_brief_id: manuscriptBriefId,
-          manuscript_id: manuscriptId,
-          version: 1,
-          schema_version: 1,
-          title: options.initialTitle ?? 'Untitled Manuscript',
-          description: '',
-          topic: '',
-          target_audience: '',
-          language: '',
-          style_tone: '',
-          scope_exclusions: '',
-          target_length: '',
-          citation_requirements: '',
-          additional_instructions: '',
-          extensible_json: '{}',
-          created_at: now,
-          updated_at: now
-        })
-        .execute()
-      await transaction
-        .insertInto('sections')
-        .values({
-          section_id: sectionId,
-          manuscript_id: manuscriptId,
-          parent_section_id: null,
-          position: 0,
-          level: 1,
-          title: 'Untitled Section',
-          objective: null,
-          status: 'planned',
-          current_revision_id: sectionRevisionId,
-          deleted_at: null,
-          created_at: now,
-          updated_at: now
-        })
-        .execute()
-      await transaction
-        .insertInto('section_revisions')
-        .values({
-          section_revision_id: sectionRevisionId,
-          section_id: sectionId,
-          revision_number: 1,
-          source: 'bootstrap',
-          source_class: 'manual_checkpoint',
-          content_json: '[]',
-          content_schema_version: SECTION_CONTENT_SCHEMA_VERSION,
-          content_hash: '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945',
-          prior_revision_id: null,
-          word_count: 0,
-          character_count: 0,
-          count_algorithm_version: 2,
-          agent_run_id: null,
-          agent_tool_call_id: null,
-          agent_proposal_id: null,
-          created_at: now
-        })
-        .execute()
+    database.immediate((native) => {
+      native
+        .prepare(
+          `INSERT INTO project_meta (singleton_id, project_id, manuscript_format, created_at, updated_at)
+           VALUES (1, ?, ?, ?, ?)`
+        )
+        .run(options.manifest.projectId, format, options.manifest.createdAt, now)
+      native
+        .prepare(
+          `INSERT INTO manuscripts (manuscript_id, project_id, is_primary, outline_version, created_at, updated_at)
+           VALUES (?, ?, 1, 1, ?, ?)`
+        )
+        .run(manuscriptId, options.manifest.projectId, now, now)
+      native
+        .prepare(
+          `INSERT INTO manuscript_briefs (
+             manuscript_brief_id, manuscript_id, version, schema_version, title, description, topic,
+             target_audience, language, style_tone, scope_exclusions, target_length,
+             citation_requirements, additional_instructions, extensible_json, created_at, updated_at
+           ) VALUES (?, ?, 1, 1, ?, '', '', '', '', '', '', '', '', '', '{}', ?, ?)`
+        )
+        .run(
+          manuscriptBriefId,
+          manuscriptId,
+          options.initialTitle ?? 'Untitled Manuscript',
+          now,
+          now
+        )
+      SectionRepository.insertSection(native, {
+        sectionId,
+        manuscriptId,
+        parentSectionId: null,
+        position: 0,
+        level: 1,
+        title: 'Untitled Section',
+        objective: null,
+        status: 'planned',
+        currentRevisionId: sectionRevisionId,
+        createdAt: now,
+        updatedAt: now
+      })
+      SectionRepository.insertRevision(native, {
+        revisionId: sectionRevisionId,
+        sectionId,
+        revisionNumber: 1,
+        source: 'bootstrap',
+        sourceClass: 'manual_checkpoint',
+        ...(format === 'v2' ? { fragments: [] } : { content: [] }),
+        priorRevisionId: null,
+        agentRunId: null,
+        agentToolCallId: null,
+        agentProposalId: null,
+        createdAt: now
+      })
     })
     options.log.info(
       {
@@ -208,16 +224,11 @@ export async function openProjectDatabase(options: {
           applicationId: PROJECT_DATABASE_APPLICATION_ID,
           log: options.log,
           validate: (backup) => {
-            validateMigrationState(backup, {
-              databaseRole: 'project',
-              migrations: projectMigrations
-            })
             validateProjectIdentity(backup, options.manifest)
           }
         })
       },
       validate: (database) => {
-        validateMigrationState(database, { databaseRole: 'project', migrations: projectMigrations })
         validateProjectIdentity(database, options.manifest)
         assertNoPersistedMineruCapabilities(database)
         assertJobPersistenceBoundary(database)

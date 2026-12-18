@@ -1,10 +1,10 @@
 # ADR 098: Isolated compilation and PDF publication for Editor V2
 
-Status: Proposed, 2026-12-12. Compiler execution remains prohibited in the product pending acceptance and platform qualification.
+Status: Accepted, 2026-12-17.
 
 Scope: [PRD](../prds/editor-v2.md), [source authority](097-editor-v2-manuscript.md) and [review](099-editor-v2-workflow.md).
 
-## Decision under review
+## Decision
 
 Compile only application-assembled V2 snapshots in an isolated local process. Publish the exact PDF the author reviewed.
 If a platform cannot enforce isolation, disable compilation there. Keep source recovery available without a compiler.
@@ -16,7 +16,7 @@ If a platform cannot enforce isolation, disable compilation there. Keep source r
 Missing glyphs and unresolved references can return success. A file limit left partial output. The strict read policy stopped the system loader.
 These results support a prototype. They do not qualify a production sandbox or any installer.
 
-## Proposed decision
+## Implementation requirements
 
 Use a pinned Tectonic executable, a signed local resource bundle and one application-owned ctexart profile.
 Pin fonts, packages, engine and profile together. Support offline provisioning. Never discover tools through PATH, fetch missing packages during compilation or silently change engines.
@@ -25,7 +25,7 @@ Tested versions belong in the studies. Release versions require a dependency, li
 
 ### Narrow exceptions
 
-| Existing decision | V2 scope if accepted |
+| Existing decision | V2 scope |
 | --- | --- |
 | [ADR 030](030-xelatex-publication-profile.md) | Allow only the approved local compiler for assembled V2 snapshots. Generate a main file and section files. Keep the V1 single-file converter, escaping and compiler prohibition. |
 | [ADR 070](070-stable-bibliographic-reference-workflow.md) | Limit the exception to TeX compilation. Keep application-formatted references, verified metadata exports and evidence rules. No BibTeX or Biber execution. |

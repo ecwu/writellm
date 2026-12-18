@@ -1,10 +1,10 @@
 # ADR 099: Agent review and occasional source edits in Editor V2
 
-Status: Proposed, 2026-12-12. The current approval policy remains in force.
+Status: Accepted, 2026-12-17.
 
 Scope: [PRD](../prds/editor-v2.md), [revision authority](097-editor-v2-manuscript.md) and [compilation](098-editor-v2-rendering.md).
 
-## Decision under review
+## Decision
 
 An Agent proposal changes the manuscript only after review. A user can submit a source correction in one action.
 Saving text, selecting a PDF passage and finishing a compile grant no independent permission to change the manuscript.
@@ -15,7 +15,7 @@ The primary writing Agent prepares changes. Readers work on a PDF and occasional
 A displayed page can represent an old revision, a proposal or a draft. Coordinates cannot authorize edits.
 Saving incomplete source must survive a restart without publishing it or asking the model to repair it.
 
-## Proposed decision
+## Implementation requirements
 
 ### Workspace and navigation
 

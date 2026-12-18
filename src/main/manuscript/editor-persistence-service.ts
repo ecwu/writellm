@@ -17,13 +17,21 @@ import type { ManuscriptService } from './manuscript-service'
 import { writeAtomicFile } from '../storage/atomic-file'
 import { sha256 as hashSha256 } from '../../shared/hash'
 
-const MANUAL_AUTOSAVE_BODY_LIMIT = 20
-
-// Import revisions are discrete user-triggered markdown imports; keeping the latest 5
-// bodies per section bounds growth while leaving recent imports inspectable.
-const IMPORT_BODY_LIMIT = 5
+import { pruneSectionRevisionBodies } from './revision-retention'
+import { readV2Section } from '../editor-v2/revisions'
+import type { V2Section } from '../editor-v2/types'
+import { manuscriptFormat } from './section-repository'
+import { joinTexFragments, prepareTexSectionContent } from './tex-section-content'
 
 type RevisionSourceClass = NonNullable<SaveSectionDocumentInput['revisionSource']>
+
+type Materialization = {
+  sectionId: string
+  revisionId: string
+  contentHash: string
+  relativePath: string
+  bytes: Buffer
+}
 
 // Renderer-driven save channels accept only their own manual classes; `agent_accepted`
 // is minted exclusively by the Main-side agent application path, never by the renderer.
@@ -132,7 +140,7 @@ export class EditorPersistenceService {
     const { revision, unchanged } = write
     try {
       await this.#faults.afterDatabaseCommit?.()
-      if (unchanged) await this.#ensureMaterialized(revision)
+      if (unchanged) await this.#ensureMaterialized(blockNoteMaterialization(revision))
       else await this.materialize(revision)
       this.pruneRevisionBodies(input.sectionId)
       this.#log.info(
@@ -162,10 +170,16 @@ export class EditorPersistenceService {
   }
 
   async repairAll(): Promise<void> {
+    const format = this.#database.read(manuscriptFormat)
     for (const section of this.#manuscript.listSections()) {
-      const revision = this.#manuscript.getRevision(section.currentRevisionId)
+      const materialization =
+        format === 'v2'
+          ? this.#database.read((database) =>
+              texMaterialization(readV2Section(database, section.sectionId))
+            )
+          : blockNoteMaterialization(this.#manuscript.getRevision(section.currentRevisionId))
       try {
-        await this.#ensureMaterialized(revision)
+        await this.#ensureMaterialized(materialization)
       } catch (err) {
         this.#log.error(
           {
@@ -173,7 +187,7 @@ export class EditorPersistenceService {
             err,
             projectId: this.#projectId,
             sectionId: section.sectionId,
-            sectionRevisionId: revision.sectionRevisionId
+            sectionRevisionId: section.currentRevisionId
           },
           'Materialization repair failed; canonical database content remains available'
         )
@@ -182,51 +196,54 @@ export class EditorPersistenceService {
   }
 
   async removeMaterialization(sectionId: string): Promise<void> {
+    const format = this.#database.read(manuscriptFormat)
     await this.#serializePublication(sectionId, async () => {
-      await rm(resolveProjectPath(this.#projectRoot, sectionMaterializationPath(sectionId)), {
-        force: true
-      })
+      await rm(
+        resolveProjectPath(this.#projectRoot, sectionMaterializationPath(sectionId, format)),
+        {
+          force: true
+        }
+      )
     })
   }
 
   async materialize(revision: SectionRevision, assertAuthorized?: () => void): Promise<void> {
     await this.#serializePublication(revision.sectionId, () =>
-      this.#materialize(revision, assertAuthorized)
+      this.#materialize(blockNoteMaterialization(revision), assertAuthorized)
     )
   }
 
-  async #ensureMaterialized(revision: SectionRevision): Promise<void> {
+  async materializeV2(section: V2Section, assertAuthorized?: () => void): Promise<void> {
+    await this.#serializePublication(section.sectionId, async () => {
+      assertAuthorized?.()
+      const current = this.#database.read((database) => readV2Section(database, section.sectionId))
+      if (current.revisionId !== section.revisionId) return
+      await this.#materialize(texMaterialization(current), assertAuthorized)
+    })
+  }
+
+  async #ensureMaterialized(revision: Materialization): Promise<void> {
     await this.#serializePublication(revision.sectionId, async () => {
       if (!(await this.#isCurrentMaterialization(revision))) await this.#materialize(revision)
     })
   }
 
-  async #materialize(revision: SectionRevision, assertAuthorized?: () => void): Promise<void> {
+  async #materialize(revision: Materialization, assertAuthorized?: () => void): Promise<void> {
     assertAuthorized?.()
-    const relativePath = sectionMaterializationPath(revision.sectionId)
+    const { bytes, relativePath } = revision
     const destination = resolveProjectPath(this.#projectRoot, relativePath)
-    const envelope = {
-      format: 'writellm-blocknote-section',
-      formatVersion: SECTION_MATERIALIZATION_FORMAT_VERSION,
-      contentSchemaVersion: SECTION_CONTENT_SCHEMA_VERSION,
-      sectionId: revision.sectionId,
-      sectionRevisionId: revision.sectionRevisionId,
-      contentHash: revision.contentHash,
-      document: revision.content
-    }
-    const bytes = Buffer.from(JSON.stringify(envelope), 'utf8')
     const fileSha256 = hashSha256(bytes)
     const published = await writeAtomicFile(destination, bytes, {
       beforeRename: this.#faults.beforeMaterializationRename,
       shouldRename: () => {
         assertAuthorized?.()
-        return this.#currentRevisionId(revision.sectionId) === revision.sectionRevisionId
+        return this.#currentRevisionId(revision.sectionId) === revision.revisionId
       },
       afterRename: this.#faults.afterMaterializationRename
     })
     if (!published) return
     assertAuthorized?.()
-    if (this.#currentRevisionId(revision.sectionId) !== revision.sectionRevisionId) {
+    if (this.#currentRevisionId(revision.sectionId) !== revision.revisionId) {
       await rm(destination, { force: true })
       return
     }
@@ -237,7 +254,7 @@ export class EditorPersistenceService {
         )
         .pluck()
         .get(revision.sectionId) as string | undefined
-      if (current !== revision.sectionRevisionId) return
+      if (current !== revision.revisionId) return
       database
         .prepare(
           `INSERT INTO section_materializations (
@@ -255,7 +272,7 @@ export class EditorPersistenceService {
         )
         .run(
           revision.sectionId,
-          revision.sectionRevisionId,
+          revision.revisionId,
           revision.contentHash,
           relativePath,
           fileSha256,
@@ -297,17 +314,17 @@ export class EditorPersistenceService {
     }
   }
 
-  async #isCurrentMaterialization(revision: SectionRevision): Promise<boolean> {
+  async #isCurrentMaterialization(revision: Materialization): Promise<boolean> {
     const row = this.#database.read(
       (database) =>
         database
           .prepare('SELECT * FROM section_materializations WHERE section_id = ?')
           .get(revision.sectionId) as SectionMaterializationTable | undefined
     )
-    const expectedPath = sectionMaterializationPath(revision.sectionId)
+    const expectedPath = revision.relativePath
     if (
       row === undefined ||
-      row.section_revision_id !== revision.sectionRevisionId ||
+      row.section_revision_id !== revision.revisionId ||
       row.content_hash !== revision.contentHash ||
       row.relative_path !== expectedPath ||
       row.envelope_schema_version !== SECTION_MATERIALIZATION_ENVELOPE_SCHEMA_VERSION
@@ -323,6 +340,7 @@ export class EditorPersistenceService {
       throw err
     }
     if (bytes.byteLength !== row.byte_size || hashSha256(bytes) !== row.file_sha256) return false
+    if (expectedPath.endsWith('.tex')) return bytes.equals(revision.bytes)
     let envelope: unknown
     try {
       envelope = JSON.parse(bytes.toString('utf8'))
@@ -337,7 +355,7 @@ export class EditorPersistenceService {
       value.format !== 'writellm-blocknote-section' ||
       value.formatVersion !== SECTION_MATERIALIZATION_FORMAT_VERSION ||
       value.sectionId !== revision.sectionId ||
-      value.sectionRevisionId !== revision.sectionRevisionId ||
+      value.sectionRevisionId !== revision.revisionId ||
       value.contentHash !== revision.contentHash
     )
       return false
@@ -361,133 +379,41 @@ export class EditorPersistenceService {
 
   #pruneRevisionBodies(sectionId: string): void {
     this.#database.immediate((database) => {
-      database
-        .prepare(
-          `UPDATE section_revisions SET content_json = '[]', content_body_retained = 0
-           WHERE section_revision_id IN (
-             SELECT section_revision_id FROM section_revisions
-             WHERE section_id = ? AND content_body_retained = 1
-               AND section_revision_id <> (SELECT current_revision_id FROM sections WHERE section_id = ?)
-               AND source_class = 'manual_autosave'
-               AND NOT EXISTS (
-                 SELECT 1 FROM section_revisions AS agent_revision
-                 WHERE agent_revision.source_class = 'agent_accepted'
-                   AND agent_revision.prior_revision_id = section_revisions.section_revision_id
-               )
-               AND NOT EXISTS (
-                 SELECT 1 FROM section_revisions AS checkpoint_revision
-                 WHERE checkpoint_revision.source_class = 'manual_checkpoint'
-                   AND checkpoint_revision.content_body_retained = 1
-                   AND checkpoint_revision.prior_revision_id = section_revisions.section_revision_id
-                   AND checkpoint_revision.section_revision_id =
-                     (SELECT current_revision_id FROM sections WHERE section_id = ?)
-               )
-               AND NOT EXISTS (
-                 SELECT 1 FROM mutation_proposals AS pending_proposal
-                 WHERE pending_proposal.kind IN ('section_patch', 'generated_image_insert')
-                   AND pending_proposal.status IN ('pending', 'generating')
-                   AND pending_proposal.base_revision_id = section_revisions.section_revision_id
-               )
-             ORDER BY revision_number DESC LIMIT -1 OFFSET ?
-           )`
-        )
-        .run(sectionId, sectionId, sectionId, MANUAL_AUTOSAVE_BODY_LIMIT)
-
-      // Manual checkpoints: older than 30 days drop entirely; 24h-30d compact to the
-      // newest per day; sub-24h compact to the newest per hour bucket. The current
-      // revision and direct parents of retained accepted-agent/manual-checkpoint revisions are
-      // always retained.
-      database
-        .prepare(
-          `UPDATE section_revisions SET content_json = '[]', content_body_retained = 0
-           WHERE section_id = ? AND content_body_retained = 1
-             AND section_revision_id <> (SELECT current_revision_id FROM sections WHERE section_id = ?)
-             AND source_class = 'manual_checkpoint'
-             AND NOT EXISTS (
-               SELECT 1 FROM section_revisions AS agent_revision
-                 WHERE agent_revision.source_class = 'agent_accepted'
-                   AND agent_revision.prior_revision_id = section_revisions.section_revision_id
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM section_revisions AS checkpoint_revision
-                 WHERE checkpoint_revision.source_class = 'manual_checkpoint'
-                   AND checkpoint_revision.content_body_retained = 1
-                   AND checkpoint_revision.prior_revision_id = section_revisions.section_revision_id
-                   AND checkpoint_revision.section_revision_id =
-                     (SELECT current_revision_id FROM sections WHERE section_id = ?)
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM mutation_proposals AS pending_proposal
-               WHERE pending_proposal.kind IN ('section_patch', 'generated_image_insert')
-                 AND pending_proposal.status IN ('pending', 'generating')
-                 AND pending_proposal.base_revision_id = section_revisions.section_revision_id
-             )
-             AND (
-               julianday(created_at) < julianday('now', '-30 days')
-               OR (
-                 julianday(created_at) < julianday('now', '-24 hours')
-                 AND EXISTS (
-                   SELECT 1 FROM section_revisions AS newer
-                   WHERE newer.section_id = section_revisions.section_id
-                     AND newer.source_class = 'manual_checkpoint'
-                     AND newer.created_at > section_revisions.created_at
-                     AND date(newer.created_at) = date(section_revisions.created_at)
-                 )
-               )
-               OR (
-                 julianday(created_at) >= julianday('now', '-24 hours')
-                 AND EXISTS (
-                   SELECT 1 FROM section_revisions AS newer
-                   WHERE newer.section_id = section_revisions.section_id
-                     AND newer.source_class = 'manual_checkpoint'
-                     AND newer.created_at > section_revisions.created_at
-                     AND strftime('%Y-%m-%dT%H', newer.created_at) =
-                         strftime('%Y-%m-%dT%H', section_revisions.created_at)
-                 )
-               )
-             )`
-        )
-        .run(sectionId, sectionId, sectionId)
-
-      // Import-class bodies: retain only the latest IMPORT_BODY_LIMIT per section, counting
-      // the current revision in the ranking; the outer guard keeps it regardless.
-      database
-        .prepare(
-          `UPDATE section_revisions SET content_json = '[]', content_body_retained = 0
-           WHERE section_revision_id <> (SELECT current_revision_id FROM sections WHERE section_id = ?)
-             AND section_revision_id IN (
-             SELECT section_revision_id FROM section_revisions
-             WHERE section_id = ? AND content_body_retained = 1
-               AND source_class = 'import'
-               AND NOT EXISTS (
-                 SELECT 1 FROM section_revisions AS agent_revision
-                 WHERE agent_revision.source_class = 'agent_accepted'
-                   AND agent_revision.prior_revision_id = section_revisions.section_revision_id
-               )
-               AND NOT EXISTS (
-                 SELECT 1 FROM mutation_proposals AS pending_proposal
-                 WHERE pending_proposal.kind IN ('section_patch', 'generated_image_insert')
-                   AND pending_proposal.status IN ('pending', 'generating')
-                   AND pending_proposal.base_revision_id = section_revisions.section_revision_id
-               )
-             ORDER BY revision_number DESC LIMIT -1 OFFSET ?
-           )`
-        )
-        .run(sectionId, sectionId, IMPORT_BODY_LIMIT)
-
-      database
-        .prepare(
-          `DELETE FROM section_revision_assets
-           WHERE section_revision_id IN (
-             SELECT section_revision_id FROM section_revisions
-             WHERE section_id = ? AND content_body_retained = 0
-           )`
-        )
-        .run(sectionId)
+      pruneSectionRevisionBodies(database, sectionId)
     })
   }
 }
 
-export function sectionMaterializationPath(sectionId: string): string {
-  return `manuscript/sections/${encodeURIComponent(sectionId)}.blocknote.json`
+export function sectionMaterializationPath(sectionId: string, format: 'v1' | 'v2' = 'v1'): string {
+  const extension = format === 'v2' ? 'tex' : 'blocknote.json'
+  return `manuscript/sections/${encodeURIComponent(sectionId)}.${extension}`
+}
+
+function blockNoteMaterialization(revision: SectionRevision): Materialization {
+  const envelope = {
+    format: 'writellm-blocknote-section',
+    formatVersion: SECTION_MATERIALIZATION_FORMAT_VERSION,
+    contentSchemaVersion: SECTION_CONTENT_SCHEMA_VERSION,
+    sectionId: revision.sectionId,
+    sectionRevisionId: revision.sectionRevisionId,
+    contentHash: revision.contentHash,
+    document: revision.content
+  }
+  return {
+    sectionId: revision.sectionId,
+    revisionId: revision.sectionRevisionId,
+    contentHash: revision.contentHash,
+    relativePath: sectionMaterializationPath(revision.sectionId),
+    bytes: Buffer.from(JSON.stringify(envelope), 'utf8')
+  }
+}
+
+function texMaterialization(section: V2Section): Materialization {
+  return {
+    sectionId: section.sectionId,
+    revisionId: section.revisionId,
+    contentHash: prepareTexSectionContent(section.fragments).contentHash,
+    relativePath: sectionMaterializationPath(section.sectionId, 'v2'),
+    bytes: Buffer.from(joinTexFragments(section.fragments), 'utf8')
+  }
 }

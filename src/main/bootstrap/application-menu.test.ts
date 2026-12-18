@@ -166,6 +166,7 @@ describe('native application menu', () => {
       projectSelectionDisabled: true
     })
     expect(h.window.setTitle).toHaveBeenLastCalledWith('Main project')
+    expect(h.item('onConvertToV2')?.label).toBe('Convert to an Editor V2 copy\u2026')
     h.click('onSave')
     expect(h.window.webContents.send).toHaveBeenCalledWith(
       IPC_CHANNELS.menuCommand,
@@ -190,6 +191,7 @@ describe('native application menu', () => {
     })
     expect(h.item('tool:agent')?.checked).toBe(true)
     expect(h.item('page:knowledge')?.checked).toBe(true)
+    expect(h.item('page:preview')).toBeUndefined()
     expect(h.item('onCreateCheckpoint')).toBeDefined()
     expect(h.item('onEnableVersionHistory')).toBeUndefined()
     expect(h.item('newNotebook')?.enabled).toBe(false)
@@ -284,6 +286,59 @@ describe('native application menu', () => {
     h.window.emit('closed')
     h.click('onQuit')
     expect(electron.quit).toHaveBeenCalledOnce()
+  })
+  it.each(['v1', 'v2'] as const)('opens one Export command for %s projects', (manuscriptFormat) => {
+    const h = harness()
+    const id = randomUUID()
+    h.setSnapshot({
+      state: 'open',
+      activeProject: { projectSessionId: id, displayName: 'Project', manuscriptFormat }
+    } as ProjectLifecycleSnapshot)
+    const state: MenuState = {
+      ...closedState,
+      projectSessionId: id,
+      hasProject: true,
+      manuscriptFormat
+    }
+    h.update(state)
+    const projectMenu = electron.template.find((item) => item.label === 'Project')
+    const exports = ((projectMenu?.submenu ?? []) as MenuItemConstructorOptions[]).filter((item) =>
+      item.id?.startsWith('onExport')
+    )
+    expect(exports).toEqual([
+      expect.objectContaining({
+        id: 'onExport',
+        label: 'Export\u2026',
+        accelerator: 'Command+Shift+E',
+        enabled: true
+      })
+    ])
+    const event = { preventDefault: vi.fn() }
+    const key = {
+      type: 'keyDown',
+      key: 'E',
+      meta: true,
+      control: false,
+      shift: true,
+      alt: false,
+      isComposing: false,
+      isAutoRepeat: false
+    }
+    h.window.webContents.emit('before-input-event', event, key)
+    expect(event.preventDefault).toHaveBeenCalledOnce()
+    expect(h.window.webContents.send).toHaveBeenCalledExactlyOnceWith(
+      IPC_CHANNELS.menuCommand,
+      expect.objectContaining({
+        projectSessionId: id,
+        command: { kind: 'action', action: 'onExport' }
+      })
+    )
+    h.window.webContents.send.mockClear()
+    h.window.webContents.emit('before-input-event', event, { ...key, shift: false })
+    h.window.webContents.emit('before-input-event', event, { ...key, isAutoRepeat: true })
+    h.update({ ...state, modal: true })
+    h.window.webContents.emit('before-input-event', event, key)
+    expect(h.window.webContents.send).not.toHaveBeenCalled()
   })
   it('requires a live layout for toggles and retains recovery restore', () => {
     expect(menuCommandEnabled({ kind: 'tool', tool: 'agent' }, closedState)).toBe(false)

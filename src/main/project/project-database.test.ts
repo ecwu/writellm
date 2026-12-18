@@ -4,6 +4,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  rename,
   rm,
   symlink,
   unlink,
@@ -24,6 +25,8 @@ import type { ProjectManifest } from './project-manifest'
 import { PROJECT_DATABASE_RELATIVE_PATH } from './project-paths'
 import { sql } from 'kysely'
 import type Database from 'better-sqlite3'
+import { validateMigrationState } from '../db/migrations'
+import { projectMigrations } from './migrations'
 
 const temporaryDirectories: string[] = []
 const log = pino({ level: 'silent' })
@@ -47,6 +50,7 @@ function manifest(projectId: string): ProjectManifest {
 
 function restoreV5ManuscriptSchema(database: Database.Database): void {
   database.pragma('foreign_keys = OFF')
+  dropEditorV2Schema(database)
   dropAgentTraceSchema(database)
   database.exec(`
     DROP TRIGGER IF EXISTS manuscript_comments_orphan_on_section_revision;
@@ -111,6 +115,16 @@ function restoreV5ManuscriptSchema(database: Database.Database): void {
   database.pragma('foreign_keys = ON')
 }
 
+function dropEditorV2Schema(database: Database.Database): void {
+  database.exec(`
+    DROP TRIGGER section_revision_format_insert;
+    DROP TRIGGER section_revision_format_update;
+    DROP TABLE section_drafts;
+    ALTER TABLE project_meta DROP COLUMN manuscript_layout_json;
+    ALTER TABLE project_meta DROP COLUMN manuscript_format;
+  `)
+}
+
 function dropAgentTraceSchema(database: Database.Database): void {
   database.exec(`DROP TABLE IF EXISTS agent_attachments;
     DROP VIEW IF EXISTS agent_conversation_history;
@@ -155,6 +169,38 @@ afterEach(async () => {
 })
 
 describe('project database', () => {
+  it('refuses mismatched manuscript formats and gates V2 out of schema 53', async () => {
+    const root = await temporaryRoot('v2-compatibility')
+    const legacy = manifest('019c6a5c-8d34-7a8e-a602-3d37a52dc097')
+    const v2 = { ...legacy, manuscriptFormat: 'v2' as const }
+    const options = { projectRoot: root, applicationVersion: 'test', log }
+    const database = await initializeProjectDatabase({ ...options, manifest: v2 })
+    try {
+      expect(() =>
+        database.read((native) =>
+          validateMigrationState(native, {
+            databaseRole: 'project',
+            migrations: projectMigrations.slice(0, 53)
+          })
+        )
+      ).toThrow(`database schema version ${PROJECT_SCHEMA_VERSION} is newer than supported`)
+    } finally {
+      database.close()
+    }
+
+    await expect(openProjectDatabase({ ...options, manifest: legacy })).rejects.toThrow()
+    const reopened = await openProjectDatabase({ ...options, manifest: v2 })
+    try {
+      reopened.immediate((native) => {
+        native.exec('DROP TRIGGER section_revision_format_update')
+        native.prepare('UPDATE section_revisions SET content_schema_version = 5').run()
+      })
+    } finally {
+      reopened.close()
+    }
+    await expect(openProjectDatabase({ ...options, manifest: v2 })).rejects.toThrow()
+  })
+
   it('adds writing-skill provenance without rebuilding the model operation-kind boundary', async () => {
     const root = await temporaryRoot('skill-migration')
     const database = await initializeProjectDatabase({
@@ -380,6 +426,7 @@ describe('project database', () => {
       join(root, PROJECT_DATABASE_RELATIVE_PATH)
     )
     native.pragma('foreign_keys = OFF')
+    dropEditorV2Schema(native)
     dropAgentTraceSchema(native)
     dropReferenceAuthoritySchema(native)
     native.exec(`
@@ -722,6 +769,7 @@ describe('project database', () => {
     const databasePath = join(root, PROJECT_DATABASE_RELATIVE_PATH)
     const native = new (await import('better-sqlite3')).default(databasePath)
     native.pragma('foreign_keys = OFF')
+    dropEditorV2Schema(native)
     dropAgentTraceSchema(native)
     dropReferenceAuthoritySchema(native)
     native.exec(`
@@ -868,15 +916,21 @@ describe('project database', () => {
     })
     database.close()
     const projectDatabasePath = join(root, PROJECT_DATABASE_RELATIVE_PATH)
-    const outsidePath = join(outsideRoot, 'sentinel.sqlite')
+    const outsidePath = join(outsideRoot, 'project.sqlite')
     const outside = new (await import('better-sqlite3')).default(outsidePath)
     outside.exec(
       "CREATE TABLE sentinel (value TEXT NOT NULL); INSERT INTO sentinel VALUES ('safe')"
     )
     outside.close()
     const before = await readFile(outsidePath)
-    await unlink(projectDatabasePath)
-    await symlink(outsidePath, projectDatabasePath)
+    if (process.platform === 'win32') {
+      // A junction redirects the database through its parent without symlink privileges.
+      await rename(join(root, '.writellm'), join(root, '.original'))
+      await symlink(outsideRoot, join(root, '.writellm'), 'junction')
+    } else {
+      await unlink(projectDatabasePath)
+      await symlink(outsidePath, projectDatabasePath)
+    }
 
     await expect(
       openProjectDatabase({

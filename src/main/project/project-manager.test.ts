@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import pino from 'pino'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { sha256 } from '../../shared/hash'
 import { openAppDatabase } from '../app-db/connection'
 import { RecentProjectsRepository } from '../app-db/repositories/recent-projects'
 import { JobStore } from '../jobs/job-store'
@@ -22,6 +23,7 @@ import { createProject, ProjectCreateError } from './project-lifecycle'
 import { openProjectDatabase } from './project-database'
 import { inspectProjectWriteLock, ProjectWriteLock } from './project-lock'
 import type { PdfPublicationRenderer } from '../manuscript/pdf-publication'
+import { sectionMaterializationPath } from '../manuscript/editor-persistence-service'
 import { ProjectManager, ProjectSessionError } from './project-manager'
 import {
   createProjectManifest,
@@ -85,6 +87,142 @@ afterEach(async () => {
 })
 
 describe('ProjectManager', () => {
+  it('creates V2 through the normal lifecycle and preserves drafts through snapshot restore', async () => {
+    const { parent, appDatabase, manager } = await testEnvironment()
+    const root = join(parent, 'V2.writellm')
+    const snapshotRoot = join(parent, 'snapshot')
+    const restoredRoot = join(parent, 'Restored.writellm')
+    try {
+      const { activeProject } = await manager.create({
+        parentDirectory: parent,
+        name: 'V2',
+        manuscriptFormat: 'v2'
+      })
+      if (!activeProject) throw new Error('Expected an active project')
+      expect(activeProject.manuscriptFormat).toBe('v2')
+      const { projectSessionId } = activeProject
+      const manifest = await readProjectManifest(root)
+      expect(manifest.manuscriptFormat).toBe('v2')
+      const { draft, mirror } = manager
+        .assertActiveSession(projectSessionId)
+        .database.immediate((database) => {
+          const head = database
+            .prepare(`
+          SELECT section_id, section_revision_id, content_schema_version, content_hash, content_json
+          FROM section_revisions
+        `)
+            .get() as {
+            section_id: string
+            section_revision_id: string
+            content_schema_version: number
+            content_hash: string
+            content_json: string
+          }
+          expect(head).toMatchObject({
+            content_schema_version: 6,
+            content_json: '[]',
+            content_hash: sha256('v6:[]')
+          })
+          const content = '% incomplete draft\n\\textbf{'
+          database
+            .prepare(`
+          INSERT INTO section_drafts (section_id, base_revision_id, generation, content, digest, created_at, updated_at)
+          VALUES (?, ?, 1, ?, ?, ?, ?)
+        `)
+            .run(
+              head.section_id,
+              head.section_revision_id,
+              content,
+              sha256(content),
+              manifest.createdAt,
+              manifest.createdAt
+            )
+          return {
+            draft: database.prepare('SELECT * FROM section_drafts').get(),
+            mirror: sectionMaterializationPath(head.section_id, 'v2')
+          }
+        })
+      await expect(
+        manager.exportManuscript(projectSessionId, join(parent, 'export'), 'latex')
+      ).rejects.toThrow('Use Editor V2 manuscript export')
+      await manager.createSnapshot(projectSessionId, snapshotRoot)
+      await manager.close()
+
+      const restored = await manager.restoreSnapshot({ snapshotRoot, destination: restoredRoot })
+      expect(restored.activeProject?.manuscriptFormat).toBe('v2')
+      if (!restored.activeProject) throw new Error('Expected an active restored project')
+      expect(
+        manager
+          .assertActiveSession(restored.activeProject.projectSessionId)
+          .database.read((database) => database.prepare('SELECT * FROM section_drafts').get())
+      ).toEqual(draft)
+      await manager.close()
+      await rm(join(restoredRoot, PROJECT_MANIFEST_FILE))
+      await rm(resolveProjectPath(restoredRoot, mirror))
+
+      await expect(manager.open(restoredRoot)).rejects.toThrow()
+      const recovered = await manager.recoverMissingManifest()
+      expect(recovered.activeProject?.manuscriptFormat).toBe('v2')
+      expect(await readProjectManifest(restoredRoot)).toEqual(manifest)
+      expect(await readFile(resolveProjectPath(restoredRoot, mirror), 'utf8')).toBe('')
+
+      if (!recovered.activeProject) throw new Error('Expected an active recovered project')
+      const clone = await manager.cloneProject(
+        recovered.activeProject.projectSessionId,
+        join(parent, 'Clone.writellm')
+      )
+      expect(clone.activeProject?.manuscriptFormat).toBe('v2')
+      expect(clone.activeProject?.projectId).not.toBe(manifest.projectId)
+    } finally {
+      if (manager.snapshot().state === 'open') await manager.close()
+      await appDatabase.close()
+    }
+  })
+
+  it('releases the V2 snapshot barrier after a failed operation', async () => {
+    const { parent, appDatabase, manager } = await testEnvironment()
+    try {
+      const { activeProject } = await manager.create({ parentDirectory: parent, name: 'Barrier' })
+      if (!activeProject) throw new Error('Expected an active project')
+      const calls: string[] = []
+      manager.setSnapshotParticipants({
+        finalEditorFlush: async () => {
+          calls.push('flush')
+        },
+        pauseFilePublishers: async () => {
+          calls.push('pause')
+        },
+        resumeFilePublishers: async () => {
+          calls.push('resume')
+        }
+      })
+      const { projectSessionId } = activeProject
+      const failure = new Error('Snapshot operation failed')
+      await expect(
+        manager.withV2Barrier(
+          projectSessionId,
+          async (context) => {
+            expect(() => context.operations?.assertMutationsAllowed()).toThrow('temporarily paused')
+            calls.push('run')
+            throw failure
+          },
+          false
+        )
+      ).rejects.toBe(failure)
+      expect(calls).toEqual(['pause', 'run', 'resume'])
+      expect(() => manager.assertMutationSession(projectSessionId)).not.toThrow()
+
+      calls.length = 0
+      await expect(manager.withV2Barrier(projectSessionId, async () => 'ok', true)).resolves.toBe(
+        'ok'
+      )
+      expect(calls).toEqual(['flush', 'pause', 'resume'])
+    } finally {
+      if (manager.snapshot().state === 'open') await manager.close()
+      await appDatabase.close()
+    }
+  })
+
   it('diagnoses open failures and rejects an unsafe missing-manifest repair', async () => {
     const { parent, appDatabase, manager } = await testEnvironment()
     try {
@@ -640,6 +778,7 @@ describe('ProjectManager', () => {
     await mkdir(join(canonicalRoot, '.writellm'))
     await writeFile(join(canonicalRoot, '.writellm', 'project.sqlite'), 'mock database')
     const database = {
+      read: vi.fn(() => 'v1'),
       immediate: vi.fn(() => ({ recovered: 0, cancelled: 0, failed: 0 })),
       close: vi.fn(() => calls.push('database.close'))
     }

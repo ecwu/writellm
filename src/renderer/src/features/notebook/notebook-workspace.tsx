@@ -87,7 +87,6 @@ const PROVIDER_SETTINGS_QUERY_KEY = ['provider-settings'] as const
 
 interface NotebookNavigationProps {
   onOpenManuscript(): void
-  onOpenPreview(): void
   onOpenKnowledge(): void
   onOpenChecks(): void
   onOpenAssets(): void
@@ -345,7 +344,6 @@ export function NotebookWorkspace(
       >
         <WorkspaceRail
           activeWorkspace='notebook'
-          onOpenPreview={props.onOpenPreview}
           onOpenKnowledge={props.onOpenKnowledge}
           onOpenNotebook={() => undefined}
           onOpenChecks={props.onOpenChecks}

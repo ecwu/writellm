@@ -11,6 +11,7 @@ export function useSectionNavigation({
   editorRef,
   enqueue,
   flushCurrent,
+  flushBeforeReselect = false,
   activateSection,
   showSectionTab,
   setOutlineEditOpen,
@@ -22,6 +23,7 @@ export function useSectionNavigation({
   editorRef: RefObject<SectionEditorHandle | null>
   enqueue(operation: () => Promise<boolean>): Promise<boolean | undefined>
   flushCurrent(): Promise<boolean>
+  flushBeforeReselect?: boolean
   activateSection(sectionId: string): Promise<void>
   showSectionTab(sectionId: string): void
   setOutlineEditOpen(open: boolean): void
@@ -46,6 +48,7 @@ export function useSectionNavigation({
     async (sectionId: string, source: 'user' | 'agent' | 'find'): Promise<boolean> => {
       const switched = await enqueue(async () => {
         if (sectionId === activeSectionIdRef.current) {
+          if (flushBeforeReselect && !(await flushCurrent())) return false
           showSectionTab(sectionId)
           return true
         }
@@ -64,7 +67,15 @@ export function useSectionNavigation({
       })
       return switched ?? false
     },
-    [activateSection, activeSectionIdRef, enqueue, flushCurrent, onError, showSectionTab]
+    [
+      activateSection,
+      activeSectionIdRef,
+      enqueue,
+      flushBeforeReselect,
+      flushCurrent,
+      onError,
+      showSectionTab
+    ]
   )
 
   const selectSection = useCallback(

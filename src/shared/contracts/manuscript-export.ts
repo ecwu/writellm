@@ -1,3 +1,4 @@
+import { manuscriptLayoutSchema } from './manuscript-layout'
 import { z } from 'zod'
 import {
   contentHashSchema,
@@ -34,6 +35,7 @@ export const manuscriptExportInputSchema = z
   .object({
     projectSessionId: projectSessionIdSchema,
     kind: manuscriptExportKindSchema,
+    layout: manuscriptLayoutSchema.optional(),
     presetId: publicationPresetIdSchema.optional()
   })
   .strict()

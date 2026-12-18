@@ -1,4 +1,5 @@
 import type { IpcMainInvokeEvent } from 'electron'
+import Database from 'better-sqlite3'
 import { describe, expect, it, vi } from 'vitest'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
 import type { ManuscriptWorkspace } from '../../shared/contracts/manuscript'
@@ -6,6 +7,7 @@ import { withIpcLogging } from '../observability/ipc-context'
 import { registerManuscriptIpc, type ManuscriptIpcMain } from './manuscript-ipc'
 
 const projectSessionId = '11111111-1111-4111-8111-111111111111'
+const sectionId = '22222222-2222-4222-8222-222222222222'
 const createdAt = '2026-07-16T00:00:00.000Z'
 const workspace: ManuscriptWorkspace = {
   manuscriptId: 'manuscript-1',
@@ -65,7 +67,7 @@ const workspace: ManuscriptWorkspace = {
   characterCount: 0
 }
 
-function harness() {
+function harness(db?: Database.Database) {
   const handlers = new Map<string, (...args: never[]) => unknown>()
   const ipc: ManuscriptIpcMain = {
     handle: vi.fn((channel, handler) => handlers.set(channel, handler as never)),
@@ -103,6 +105,7 @@ function harness() {
     })),
     updateBrief: vi.fn(),
     createSection: vi.fn(() => workspace.sections[0]?.section),
+    getSection: vi.fn(() => workspace.sections[0].section),
     getRevision: vi.fn((_revisionId: string) => ({
       ...workspace.sections[0]?.revision,
       content: []
@@ -115,7 +118,16 @@ function harness() {
     materialize: vi.fn(async () => undefined),
     removeMaterialization: vi.fn(async () => undefined)
   }
-  const context = { projectSessionId, manuscript, editorPersistence }
+  const withDatabase = (run: (database: Database.Database) => unknown) => {
+    if (!db) throw new Error('Expected a database for this test')
+    return run(db)
+  }
+  const context = {
+    projectSessionId,
+    manuscript,
+    editorPersistence,
+    database: { read: withDatabase, immediate: withDatabase }
+  }
   const manager = {
     assertActiveSession: vi.fn((value: string) => {
       if (value !== projectSessionId) throw new Error('stale')
@@ -142,6 +154,74 @@ function harness() {
 }
 
 describe('manuscript IPC', () => {
+  it('loads project layout with an active session and requires mutation authority to update', async () => {
+    const db = new Database(':memory:')
+    try {
+      db.exec(`
+        CREATE TABLE project_meta (singleton_id INTEGER PRIMARY KEY, manuscript_layout_json TEXT);
+        INSERT INTO project_meta (singleton_id) VALUES (1);
+      `)
+      const { invoke, manager } = harness(db)
+      const defaults = await invoke(IPC_CHANNELS.manuscriptGetLayout, { projectSessionId })
+      expect(defaults).toMatchObject({ pageSize: 'A4', margins: 'standard' })
+      expect(manager.assertActiveSession).toHaveBeenCalledWith(projectSessionId)
+      await expect(
+        invoke(IPC_CHANNELS.manuscriptUpdateLayout, {
+          projectSessionId,
+          layout: { margins: 'custom' }
+        })
+      ).rejects.toThrow()
+      expect(manager.assertMutationSession).not.toHaveBeenCalled()
+      const updated = await invoke(IPC_CHANNELS.manuscriptUpdateLayout, {
+        projectSessionId,
+        layout: { margins: 'compact' }
+      })
+      expect(manager.assertMutationSession).toHaveBeenCalledWith(projectSessionId)
+      expect(updated).toEqual({ ...(defaults as object), margins: 'compact' })
+      expect(await invoke(IPC_CHANNELS.manuscriptGetLayout, { projectSessionId })).toEqual(updated)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('copies saved V1 content as plain text and Markdown with manuscript citation numbers', async () => {
+    const { invoke, manuscript } = harness()
+    const saved = {
+      ...workspace.sections[0].revision,
+      content: [
+        {
+          id: 'block-1',
+          type: 'paragraph',
+          props: {},
+          content: [{ type: 'text', text: 'Saved [Source: Source].', styles: { bold: true } }],
+          children: []
+        }
+      ]
+    }
+    manuscript.getRevision.mockReturnValueOnce(saved as never)
+    manuscript.assemble.mockReturnValueOnce({
+      ...workspace,
+      sections: [{ section: { ...workspace.sections[0].section, sectionId }, revision: saved }]
+    } as never)
+    await expect(
+      invoke(IPC_CHANNELS.manuscriptCopySection, { projectSessionId, sectionId, format: 'plain' })
+    ).resolves.toEqual({ source: 'accepted', text: 'Saved [1].' })
+    await expect(
+      invoke(IPC_CHANNELS.manuscriptCopySection, {
+        projectSessionId,
+        sectionId,
+        format: 'markdown'
+      })
+    ).resolves.toEqual({ source: 'accepted', text: '**Saved [1]\\.**\n' })
+    await expect(
+      invoke(IPC_CHANNELS.manuscriptCopySection, {
+        projectSessionId: sectionId,
+        sectionId,
+        format: 'plain'
+      })
+    ).rejects.toThrow('stale')
+  })
+
   it('returns a bounded content-free workspace and an on-demand full preview', async () => {
     const { invoke, manuscript } = harness()
     const result = await invoke(IPC_CHANNELS.manuscriptGetWorkspace, { projectSessionId })

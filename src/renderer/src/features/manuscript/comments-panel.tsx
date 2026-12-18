@@ -54,7 +54,7 @@ export function CommentsPanel(props: {
   onHighlightThreads(threads: CommentThreadSummary[]): void
   onSelect(thread: CommentThreadSummary | null): void
   onDelegate(threadIds: readonly string[]): void
-  onReanchor(thread: CommentThread): Promise<void>
+  onReanchor?(thread: CommentThread): Promise<void>
   onError(message: string): void
 }): React.JSX.Element {
   const [status, setStatus] = useState<'open' | 'resolved'>('open')
@@ -297,8 +297,11 @@ export function CommentsPanel(props: {
                 <Button
                   size='sm'
                   variant='outline'
-                  disabled={busy}
-                  onClick={() => void mutate(() => props.onReanchor(detail))}
+                  disabled={busy || !props.onReanchor}
+                  onClick={() => {
+                    const reanchor = props.onReanchor
+                    if (reanchor) void mutate(() => reanchor(detail))
+                  }}
                 >
                   Link current selection
                 </Button>

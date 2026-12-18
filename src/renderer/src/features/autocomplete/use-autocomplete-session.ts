@@ -6,7 +6,7 @@ import type {
 } from '../../../../shared/contracts/autocomplete'
 import { openAutocompleteSettings, reportAutocompleteError } from './autocomplete-errors'
 
-export function useAutocompleteSession(projectSessionId: string) {
+export function useAutocompleteSession(projectSessionId: string, enabled = true) {
   const [session, setSession] = useState<AutocompleteSession>({
     style: 'word',
     defaultEnabled: false,
@@ -26,6 +26,7 @@ export function useAutocompleteSession(projectSessionId: string) {
   const activeId = useRef(projectSessionId)
   activeId.current = projectSessionId
   useEffect(() => {
+    if (!enabled) return
     let current = true
     const load = () => {
       const request = ++sequence.current
@@ -51,7 +52,7 @@ export function useAutocompleteSession(projectSessionId: string) {
       reload.current = null
       unsubscribe()
     }
-  }, [projectSessionId])
+  }, [enabled, projectSessionId])
   const update = async (
     action: () => Promise<AutocompleteSession>,
     reason: 'toggle' | 'style',

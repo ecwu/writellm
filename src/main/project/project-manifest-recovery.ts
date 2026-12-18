@@ -10,7 +10,11 @@ import {
   assertNoPersistedMineruCapabilities
 } from './mineru-persistence-invariant'
 import { projectMigrations } from './migrations'
-import { PROJECT_DATABASE_APPLICATION_ID } from './project-database'
+import {
+  PROJECT_DATABASE_APPLICATION_ID,
+  readProjectManuscriptFormat,
+  validateProjectManuscriptFormat
+} from './project-database'
 import { ProjectFilesystem } from './project-filesystem'
 import { createProjectManifest, writeProjectManifest } from './project-manifest'
 import {
@@ -127,7 +131,10 @@ function verifiedProjectManifest(database: Database.Database, log: RecoveryLogge
     throw new Error('Project database application identity is invalid')
   }
   assertDatabaseIntegrity(database, 'project', 'full', log)
-  validateMigrationState(database, { databaseRole: 'project', migrations: projectMigrations })
+  const { schemaVersion } = validateMigrationState(database, {
+    databaseRole: 'project',
+    migrations: projectMigrations
+  })
   assertNoPersistedMineruCapabilities(database)
   assertJobPersistenceBoundary(database)
   const identity = database
@@ -136,7 +143,12 @@ function verifiedProjectManifest(database: Database.Database, log: RecoveryLogge
     )
     .get() as { projectId: string; createdAt: string } | undefined
   if (!identity) throw new Error('Project database has no project identity')
-  return createProjectManifest(identity)
+  const manuscriptFormat = readProjectManuscriptFormat(database, schemaVersion)
+  validateProjectManuscriptFormat(database, manuscriptFormat, schemaVersion)
+  return createProjectManifest({
+    ...identity,
+    manuscriptFormat: manuscriptFormat === 'v2' ? manuscriptFormat : undefined
+  })
 }
 
 async function optionalEntry(path: string) {

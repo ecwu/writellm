@@ -1,5 +1,6 @@
 import { reportRendererOperationError } from './diagnostics'
 import { matchesShortcut } from '@/lib/keyboard-shortcuts'
+import { hasOpenModal } from '@/lib/native-menu'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { FolderOpen, FolderPlus, Plus, Settings2, X } from 'lucide-react'
 import type {
@@ -29,6 +30,8 @@ import { Item, ItemGroup, ItemMedia } from '@/components/ui/item'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip'
 import { Spinner } from '@/components/ui/spinner'
 import { WritingWorkspace } from '@/features/manuscript/writing-workspace'
+import { ConversionDialog } from '@/features/editor-v2/ConversionDialog'
+import { flushV2Draft } from '@/features/editor-v2/flush'
 import { OnboardingFlow } from '@/features/onboarding/onboarding-flow'
 import { ProjectCreationFields } from '@/features/project/project-creation-fields'
 import { ProjectOpeningIndicator } from '@/features/project/project-opening-indicator'
@@ -39,6 +42,7 @@ import {
 } from '@/features/project/project-version-history'
 import { ProjectTemplateDialog } from '@/features/project/project-template-dialog'
 import { useProjectTemplateController } from '@/features/project/use-project-template-controller'
+import { UnifiedExportDialog } from '@/features/project/unified-export-dialog'
 import { ManuscriptExportDialogs } from '@/features/project/manuscript-export-dialogs'
 import { useManuscriptExportController } from '@/features/project/use-manuscript-export-controller'
 import type { ProjectActionChange } from '@/features/project/project-session-generation'
@@ -63,6 +67,7 @@ type ProjectAction =
   | 'export'
   | 'history'
   | 'template'
+  | 'convert'
 
 const actionErrorMessages: Record<
   ProjectAction | 'load' | 'recent' | 'subscribe' | 'diagnostics' | 'onboarding',
@@ -79,13 +84,14 @@ const actionErrorMessages: Record<
   removeRecent: 'WriteLLM could not remove the project from the list. Please try again.',
   clone:
     'WriteLLM could not create an independent project copy. Choose another destination and try again.',
+  export: 'WriteLLM could not export the manuscript. Choose another destination and try again.',
   diagnostics: 'WriteLLM could not complete the diagnostics action. Please try again.',
   onboarding: 'WriteLLM could not save onboarding progress. You can keep using the application.',
   recovery: 'WriteLLM could not complete that recovery action. Check diagnostics and try again.',
   snapshot: 'WriteLLM could not complete the snapshot action. Please try again.',
-  export: 'WriteLLM could not export the manuscript. Choose another destination and try again.',
   history: 'WriteLLM could not complete the version history action. Please try again.',
-  template: 'WriteLLM could not complete the project template action. Please try again.'
+  template: 'WriteLLM could not complete the project template action. Please try again.',
+  convert: 'WriteLLM could not create the Editor V2 copy. Please try again.'
 }
 
 function App(): React.JSX.Element {
@@ -109,6 +115,8 @@ function App(): React.JSX.Element {
   }, [])
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
   const [projectName, setProjectName] = useState('')
+  const [manuscriptFormat, setManuscriptFormat] = useState<'v1' | 'v2'>('v1')
+  const [conversionSessionId, setConversionSessionId] = useState<string>()
   const [projectNameError, setProjectNameError] = useState<string | null>(null)
   const [agentPanelState, setAgentPanelState] = useState<{
     projectSessionId: string | null
@@ -117,6 +125,7 @@ function App(): React.JSX.Element {
   const [versionHistoryState, setVersionHistoryState] = useState<VersionHistoryState | null>(null)
   const [versionHistoryView, setVersionHistoryView] = useState<VersionHistoryView>(null)
   const projectSessionId = snapshot.activeProject?.projectSessionId
+  const v2 = snapshot.activeProject?.manuscriptFormat === 'v2'
   const currentProjectSessionRef = useRef<string | undefined>(projectSessionId)
   currentProjectSessionRef.current = projectSessionId
   const currentSnapshotRef = useRef(snapshot)
@@ -435,11 +444,16 @@ function App(): React.JSX.Element {
     try {
       const result = await window.desktop.projects.create({
         name: parsedName.data,
-        ...(selectedTemplateId === 'blank' ? {} : { templateId: selectedTemplateId })
+        ...(manuscriptFormat === 'v2'
+          ? { manuscriptFormat }
+          : selectedTemplateId === 'blank'
+            ? {}
+            : { templateId: selectedTemplateId })
       })
       if (result.project) {
         setSnapshot({ state: 'open', activeProject: result.project })
         setProjectName('')
+        setManuscriptFormat('v1')
       } else {
         await refreshLifecycle()
       }
@@ -450,12 +464,13 @@ function App(): React.JSX.Element {
     } finally {
       setActiveAction(null)
     }
-  }, [projectName, refreshLifecycle, selectedTemplateId])
+  }, [manuscriptFormat, projectName, refreshLifecycle, selectedTemplateId])
 
   const closeProject = useCallback(async (): Promise<void> => {
     if (!projectSessionId) return
     setActiveAction('close')
     try {
+      if (v2) await flushV2Draft()
       setSnapshot((current) => ({ ...current, state: 'closing' }))
       setSnapshot(await window.desktop.projects.close({ projectSessionId }))
       await refreshRecentProjects()
@@ -466,11 +481,12 @@ function App(): React.JSX.Element {
     } finally {
       setActiveAction(null)
     }
-  }, [projectSessionId, refreshLifecycle, refreshRecentProjects])
+  }, [projectSessionId, refreshLifecycle, refreshRecentProjects, v2])
 
   const quitApp = useCallback(async (): Promise<void> => {
     setActiveAction('quit')
     try {
+      if (v2) await flushV2Draft()
       await window.desktop.app.quit()
     } catch (err) {
       reportRendererOperationError(err, 'App')
@@ -479,7 +495,7 @@ function App(): React.JSX.Element {
     } finally {
       setActiveAction(null)
     }
-  }, [refreshLifecycle])
+  }, [refreshLifecycle, v2])
 
   const removeRecentProject = useCallback(async (projectId: string): Promise<void> => {
     setActiveAction('removeRecent')
@@ -593,6 +609,12 @@ function App(): React.JSX.Element {
     snapshot.state === 'opening' || activeAction === 'open' || activeAction === 'openRecent'
   const projectSelectionDisabled = snapshot.state !== 'closed'
   const activeProject = snapshot.activeProject
+  const workspaceInert =
+    projectOpening ||
+    (v2 && (snapshot.state === 'closing' || activeAction === 'close' || activeAction === 'quit'))
+  const onExport = useCallback((): void => {
+    window.dispatchEvent(new Event('writellm:export'))
+  }, [])
   const onboardingPending = onboardingState?.status === 'pending'
   useEffect(() => {
     if (!activeProject || !onboardingPending) return
@@ -610,6 +632,14 @@ function App(): React.JSX.Element {
         event.preventDefault()
         setProjectNameError(null)
         setCreateDialogOpen(true)
+      } else if (
+        matchesShortcut(event, 'export') &&
+        projectSessionId &&
+        !isBusy &&
+        !hasOpenModal()
+      ) {
+        event.preventDefault()
+        onExport()
       } else if (matchesShortcut(event, 'openProject') && !isBusy && !projectSelectionDisabled) {
         event.preventDefault()
         void openProject()
@@ -618,7 +648,7 @@ function App(): React.JSX.Element {
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isBusy, openProject, projectSelectionDisabled])
+  }, [isBusy, onExport, openProject, projectSelectionDisabled, projectSessionId])
 
   const formatRecentProjectTimestamp = (lastOpenedAt: string): string => {
     const date = new Date(lastOpenedAt)
@@ -632,6 +662,8 @@ function App(): React.JSX.Element {
   return (
     <div className='flex h-svh min-w-80 flex-col overflow-hidden bg-background'>
       <AppMenubar
+        manuscriptFormat={v2 ? 'v2' : undefined}
+        onConvertToV2={() => setConversionSessionId(projectSessionId)}
         projectSessionId={projectSessionId ?? null}
         ready={!initialLoading}
         layoutControls={
@@ -654,12 +686,7 @@ function App(): React.JSX.Element {
         onSave={() => window.dispatchEvent(new Event('writellm:save'))}
         onClone={() => void cloneProject()}
         onSaveTemplate={() => void openTemplateDialog()}
-        onExportNative={() => void exportManuscript('native')}
-        onExportMarkdown={() => void exportManuscript('markdown')}
-        onExportPandoc={() => void exportManuscript('pandoc')}
-        onExportDocx={() => void exportManuscript('docx')}
-        onExportLatex={() => void exportManuscript('latex')}
-        onExportPdf={() => void exportManuscript('pdf')}
+        onExport={onExport}
         onCreateSnapshot={() => void createSnapshot()}
         onRestoreSnapshot={() => void restoreSnapshot()}
         versionHistoryState={currentVersionHistoryState}
@@ -691,11 +718,12 @@ function App(): React.JSX.Element {
       <div className='relative flex min-h-0 min-w-0 flex-1'>
         <div
           className='flex min-h-0 min-w-0 flex-1'
-          aria-hidden={projectOpening || undefined}
-          inert={projectOpening || undefined}
+          aria-hidden={workspaceInert || undefined}
+          inert={workspaceInert || undefined}
         >
           {activeProject && projectSessionId ? (
             <WritingWorkspace
+              project={activeProject}
               key={projectSessionId}
               projectSessionId={projectSessionId}
               projectName={activeProject.displayName}
@@ -716,6 +744,8 @@ function App(): React.JSX.Element {
               projectNameError={projectNameError}
               projectTemplates={projectTemplates}
               selectedTemplateId={selectedTemplateId}
+              manuscriptFormat={manuscriptFormat}
+              onManuscriptFormatChange={setManuscriptFormat}
               creatingProject={activeAction === 'create'}
               onStateChange={persistOnboardingState}
               onProjectNameChange={(name) => {
@@ -931,6 +961,8 @@ function App(): React.JSX.Element {
               projectNameError={projectNameError}
               projectTemplates={projectTemplates}
               selectedTemplateId={selectedTemplateId}
+              manuscriptFormat={manuscriptFormat}
+              onManuscriptFormatChange={setManuscriptFormat}
               autoFocus
               onProjectNameChange={(name) => {
                 setProjectName(name)
@@ -952,6 +984,16 @@ function App(): React.JSX.Element {
           </form>
         </DialogContent>
       </Dialog>
+      {projectSessionId && projectSessionId === conversionSessionId && !v2 ? (
+        <ConversionDialog
+          key={projectSessionId}
+          projectSessionId={projectSessionId}
+          busy={activeAction === 'convert'}
+          onBusyChange={(busy) => setActiveAction(busy ? 'convert' : null)}
+          onClose={() => setConversionSessionId(undefined)}
+          onConverted={() => void refreshRecentProjects()}
+        />
+      ) : null}
       <ProjectTemplateDialog
         open={templateDialogOpen}
         preview={templatePreview}
@@ -965,6 +1007,14 @@ function App(): React.JSX.Element {
         onIncludePublicationPresetChange={setIncludeTemplatePreset}
         onSave={() => void saveTemplate()}
       />
+      {projectSessionId ? (
+        <UnifiedExportDialog
+          key={projectSessionId}
+          projectSessionId={projectSessionId}
+          format={v2 ? 'v2' : 'v1'}
+          exportManuscript={exportManuscript}
+        />
+      ) : null}
       <ManuscriptExportDialogs
         active={exportActive}
         result={exportResult}

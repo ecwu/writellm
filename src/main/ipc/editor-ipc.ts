@@ -1,4 +1,5 @@
 import { reportIpcFailure } from '../observability/ipc-context'
+import { runV2, revokeWorkflow, saveV2Draft } from '../editor-v2/workflow'
 import {
   dialog,
   ipcMain,
@@ -168,6 +169,34 @@ export function registerEditorIpc(options: {
     }
   }
 
+  handle(editorIpcEndpoints.editorV2, async ({ request }, context) => {
+    const result = await runV2(options.manager, context, request, options.logger)
+    if (request.action === 'load' && result.sectionId)
+      activeSections.set(context.projectSessionId, result.sectionId)
+    return result
+  })
+  handle(editorIpcEndpoints.editorV2Flush, ({ projectSessionId, request }, _context, event) => {
+    if (request.action !== 'save' || !request.flushToken)
+      throw new Error('Expected final draft save')
+    const flush = pending.get(request.flushToken)
+    if (
+      !flush ||
+      flush.senderId !== event.sender.id ||
+      flush.request.projectSessionId !== projectSessionId ||
+      flush.request.sectionId !== request.sectionId ||
+      flush.request.sectionRevisionId !== request.baseRevisionId ||
+      flush.acknowledgedRevision !== null
+    )
+      throw new Error('Draft flush is not authorized')
+    const purpose = flush.request.purpose
+    const context =
+      purpose === 'mutation'
+        ? options.manager.assertMutationSession(projectSessionId)
+        : purpose === 'snapshot' || purpose === 'export'
+          ? options.manager.authorizeSnapshotFlush(projectSessionId, request.flushToken)
+          : options.manager.authorizeFinalFlush(projectSessionId, request.flushToken)
+    return saveV2Draft(context, request)
+  })
   handle(editorIpcEndpoints.loadSection, (parsed, context) =>
     context.editorPersistence.loadSection(parsed.sectionId)
   )
@@ -176,6 +205,7 @@ export function registerEditorIpc(options: {
     activeSections.set(parsed.projectSessionId, parsed.sectionId)
   })
   handle(editorIpcEndpoints.saveSectionDocument, async (parsed, context) => {
+    if (context.manifest?.manuscriptFormat === 'v2') throw new Error('BlockNote writes require V1')
     const result = await saveWithConflictResult(() => context.editorPersistence.save(parsed))
     options.manager.assertActiveSession(parsed.projectSessionId)
     return result
@@ -195,6 +225,8 @@ export function registerEditorIpc(options: {
     return { status: 'ready' as const, plan }
   })
   handle(editorIpcEndpoints.applyImportPlan, async (parsed, context) => {
+    if (context.manifest?.manuscriptFormat === 'v2')
+      throw new Error('Use the section source importer in V2')
     const result = await importService.apply(context, parsed)
     options.manager.assertActiveSession(parsed.projectSessionId)
     return result
@@ -241,6 +273,8 @@ export function registerEditorIpc(options: {
   handle(
     editorIpcEndpoints.exportMarkdown,
     async (parsed, context) => {
+      if (context.manifest?.manuscriptFormat === 'v2')
+        throw new Error('Markdown export requires V1')
       const manuscript = context.manuscript.assemble()
       const current = manuscript.sections.find(
         ({ section }) => section.sectionId === parsed.sectionId
@@ -455,6 +489,7 @@ export function registerEditorIpc(options: {
     snapshotParticipants,
     flushForMutation,
     revokeSession(sessionId) {
+      revokeWorkflow(sessionId)
       subscribers.delete(sessionId)
       activeSections.delete(sessionId)
       importService.revokeSession(sessionId)

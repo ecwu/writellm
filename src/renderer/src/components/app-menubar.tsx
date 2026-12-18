@@ -1,5 +1,6 @@
 import {
   menuCommandEnabled,
+  menuActionLabel,
   type MenuAction,
   type MenuState
 } from '../../../shared/contracts/application-menu'
@@ -16,8 +17,6 @@ import {
   ArchiveRestore,
   Bot,
   FilePlus2,
-  FileText,
-  FileJson2,
   FileDown,
   FolderOpen,
   LogOut,
@@ -52,19 +51,16 @@ interface AppMenubarProps {
   busy: boolean
   projectSelectionDisabled: boolean
   hasProject: boolean
+  manuscriptFormat?: 'v1' | 'v2'
   agentOpen: boolean
   onCreate: () => void
   onOpen: () => void
   onQuit: () => void
   onSave: () => void
   onClone: () => void
+  onConvertToV2: () => void
   onSaveTemplate: () => void
-  onExportNative: () => void
-  onExportMarkdown: () => void
-  onExportPandoc: () => void
-  onExportDocx: () => void
-  onExportLatex: () => void
-  onExportPdf: () => void
+  onExport: () => void
   onCreateSnapshot: () => void
   onRestoreSnapshot: () => void
   versionHistoryState: 'uninitialized' | 'ready' | 'damaged' | null
@@ -87,19 +83,16 @@ export function AppMenubar(props: AppMenubarProps): React.JSX.Element | null {
     busy,
     projectSelectionDisabled,
     hasProject,
+    manuscriptFormat,
     agentOpen,
     onCreate,
     onOpen,
     onQuit,
     onSave,
     onClone,
+    onConvertToV2,
     onSaveTemplate,
-    onExportNative,
-    onExportMarkdown,
-    onExportPandoc,
-    onExportDocx,
-    onExportLatex,
-    onExportPdf,
+    onExport,
     onCreateSnapshot,
     onRestoreSnapshot,
     versionHistoryState,
@@ -120,6 +113,7 @@ export function AppMenubar(props: AppMenubarProps): React.JSX.Element | null {
     modal: false,
     projectSelectionDisabled,
     hasProject,
+    ...(manuscriptFormat ? { manuscriptFormat } : {}),
     canRestoreSnapshot,
     versionHistoryState,
     layout: layoutControls
@@ -177,26 +171,21 @@ export function AppMenubar(props: AppMenubarProps): React.JSX.Element | null {
               <MenubarItem disabled={!enabled('onClone')} onSelect={onClone}>
                 <CopyPlus /> Save As independent copy…
               </MenubarItem>
+              {hasProject && manuscriptFormat !== 'v2' ? (
+                <MenubarItem disabled={!enabled('onConvertToV2')} onSelect={onConvertToV2}>
+                  <CopyPlus /> Convert to an Editor V2 copy…
+                </MenubarItem>
+              ) : null}
               <MenubarItem disabled={!enabled('onSaveTemplate')} onSelect={onSaveTemplate}>
-                <FilePlus2 /> Save as reusable template…
+                <FilePlus2 /> {menuActionLabel('onSaveTemplate', manuscriptFormat)}
               </MenubarItem>
-              <MenubarItem disabled={!enabled('onExportNative')} onSelect={onExportNative}>
-                <FileJson2 /> Export native manuscript…
-              </MenubarItem>
-              <MenubarItem disabled={!enabled('onExportMarkdown')} onSelect={onExportMarkdown}>
-                <FileDown /> Export Markdown manuscript…
-              </MenubarItem>
-              <MenubarItem disabled={!enabled('onExportPandoc')} onSelect={onExportPandoc}>
-                <FileDown /> Export Pandoc citation package…
-              </MenubarItem>
-              <MenubarItem disabled={!enabled('onExportDocx')} onSelect={onExportDocx}>
-                <FileText /> Export Word manuscript…
-              </MenubarItem>
-              <MenubarItem disabled={!enabled('onExportLatex')} onSelect={onExportLatex}>
-                <FileText /> Export LaTeX manuscript…
-              </MenubarItem>
-              <MenubarItem disabled={!enabled('onExportPdf')} onSelect={onExportPdf}>
-                <FileDown /> Export PDF manuscript…
+              <MenubarItem
+                aria-label={menuActionLabel('onExport', manuscriptFormat)}
+                disabled={!enabled('onExport')}
+                onSelect={onExport}
+              >
+                <FileDown /> {menuActionLabel('onExport', manuscriptFormat)}
+                <MenubarShortcut>{shortcutLabel('export')}</MenubarShortcut>
               </MenubarItem>
               <MenubarItem disabled={!enabled('onCreateSnapshot')} onSelect={onCreateSnapshot}>
                 <Save /> Create snapshot
@@ -263,7 +252,9 @@ export function AppMenubar(props: AppMenubarProps): React.JSX.Element | null {
               {Object.entries(layoutTools).map(([kind, label]) => (
                 <MenubarCheckboxItem
                   key={kind}
-                  disabled={!enabled('resetLayout')}
+                  disabled={
+                    !menuCommandEnabled({ kind: 'tool', tool: kind as WorkbenchTool }, state)
+                  }
                   checked={layoutControls?.tools.includes(kind as WorkbenchTool) ?? false}
                   onCheckedChange={(open) => layoutControls?.setTool(kind as WorkbenchTool, open)}
                 >
@@ -277,7 +268,7 @@ export function AppMenubar(props: AppMenubarProps): React.JSX.Element | null {
               {Object.entries(layoutPages).map(([kind, label]) => (
                 <MenubarCheckboxItem
                   key={kind}
-                  disabled={!enabled('resetLayout')}
+                  disabled={!menuCommandEnabled({ kind: 'page', page: kind as LayoutPage }, state)}
                   checked={layoutControls?.pages.includes(kind as LayoutPage) ?? false}
                   onCheckedChange={(open) => layoutControls?.setPage(kind as LayoutPage, open)}
                 >
@@ -306,7 +297,12 @@ export function AppMenubar(props: AppMenubarProps): React.JSX.Element | null {
           <MenubarTrigger>Tools</MenubarTrigger>
           <MenubarContent>
             <MenubarGroup>
-              <MenubarItem disabled={!enabled('onOpenSettings')} onSelect={onOpenSettings}>
+              <MenubarItem
+                aria-label={menuActionLabel('onOpenSettings')}
+                aria-keyshortcuts='Control+,'
+                disabled={!enabled('onOpenSettings')}
+                onSelect={onOpenSettings}
+              >
                 <Settings2 /> Settings
                 <MenubarShortcut>{shortcutLabel('settings')}</MenubarShortcut>
               </MenubarItem>

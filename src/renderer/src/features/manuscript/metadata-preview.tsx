@@ -48,38 +48,3 @@ export function previewGroupsToText(groups: readonly PreviewGroup[]): string {
     )
     .join('\n\n')
 }
-
-export function MetadataPreview({
-  groups
-}: {
-  groups: readonly PreviewGroup[]
-}): React.JSX.Element {
-  return (
-    <article
-      data-testid='metadata-preview'
-      className='mx-auto w-full max-w-[70ch] min-w-0 select-text space-y-8 break-words [overflow-wrap:anywhere]'
-    >
-      {groups.map((group, index) => (
-        <section key={group.title || index} className='space-y-4'>
-          {group.title ? (
-            <h2 className='whitespace-pre-wrap text-lg font-semibold'>{group.title}</h2>
-          ) : null}
-          <dl className='space-y-5'>
-            {group.fields.map(({ label, value }) => (
-              <div key={label}>
-                <dt className='text-sm font-medium'>{label}</dt>
-                <dd className='mt-1 whitespace-pre-wrap text-sm leading-7'>
-                  {value.length > 0 ? (
-                    value
-                  ) : (
-                    <span className='text-muted-foreground'>Not specified</span>
-                  )}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-      ))}
-    </article>
-  )
-}

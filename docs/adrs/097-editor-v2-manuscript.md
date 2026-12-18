@@ -1,10 +1,10 @@
 # ADR 097: Editor V2 manuscript authority and conversion
 
-Status: Proposed, 2026-12-12. No current rule changes until acceptance.
+Status: Accepted, 2026-12-17.
 
 Scope: [Editor V2 PRD](../prds/editor-v2.md), [compilation](098-editor-v2-rendering.md) and [editing](099-editor-v2-workflow.md).
 
-## Decision under review
+## Decision
 
 Use one authoritative section history per project. A V2 conversion creates an independent project and leaves V1 writable.
 Reject any design that needs two writable body formats or rewrites old revision hashes.
@@ -15,7 +15,7 @@ The [architecture](../architecture.md#blocknote-source-of-truth) gives BlockNote
 [Migration 0038](../../src/main/project/migrations/0038-native-block-math-diagram-schema-v5.ts) requires a JSON array and limits the content schema to versions 1 through 5.
 A raw TeX string cannot satisfy this contract. The publication converter also escapes content and reports losses. It cannot round-trip source edits.
 
-## Proposed decision
+## Implementation requirements
 
 Select one manuscript format per project. Existing projects default to V1. Only explicit creation or conversion selects V2.
 Main must reject unsupported formats and inconsistent manifest, database and revision versions before opening a writable session.
@@ -38,7 +38,7 @@ Backups include drafts. Search, publication and default Agent context exclude th
 
 ## Compatibility and exceptions
 
-| Existing decision | V2 scope if accepted |
+| Existing decision | V2 scope |
 | --- | --- |
 | [ADR 057](057-native-inline-math.md), [060](060-native-block-math-and-application-owned-diagram.md), [066](066-agent-table-authoring-and-publication.md) | Their BlockNote encodings and block operations stay in V1. V2 stores math and bounded rectangular tables as source. Keep structural limits and validation. Report lossy conversions of diagrams, spans and unsupported formatting. |
 | [ADR 027](027-figure-semantics-and-schema-v3.md), [028](028-manuscript-asset-workspace-and-safe-deletion.md) | Preserve figure identity, captions, alternative text and deletion protection. Resolve only registered asset IDs. Generate package paths from verified bytes. |
@@ -76,5 +76,3 @@ Use [PRD scenarios V2-01, V2-03, V2-07 and V2-08](../prds/editor-v2.md#首版端
 | Save an incomplete draft, restore a backup and rebuild missing mirrors | The draft survives. Search and export still use the accepted revision. No-op edits preserve IDs. |
 | Delete an asset or remap a comment during an edit | Retained dependencies prevent deletion. Ambiguous comments remain available for relinking. |
 | Interrupt conversion before publication, then retry | No partial project appears. The completed copy edits independently. Ordinary Save As preserves its original behavior. |
-
-Update the accepted architecture before implementing this proposal.

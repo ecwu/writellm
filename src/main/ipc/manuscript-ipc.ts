@@ -1,4 +1,5 @@
 import { reportIpcFailure } from '../observability/ipc-context'
+import { readV2Section } from '../editor-v2/revisions'
 import { ipcMain, type IpcMain, type WebContents } from 'electron'
 import type { Logger } from 'pino'
 import { IPC_CHANNELS } from '../../shared/contracts/channels'
@@ -17,6 +18,8 @@ import { runCancellableProjectRequest } from '../project/project-operations'
 import type { PublicationPresetRepository } from '../app-db/repositories/publication-presets'
 import type { CitationFormattingService } from '../references/citation-formatting-service'
 import { ManuscriptCommentService } from '../manuscript/comment-service'
+import { readManuscriptLayout, updateManuscriptLayout } from '../manuscript/manuscript-layout'
+import { copySection } from '../manuscript/section-copy'
 
 export interface ManuscriptIpcMain extends Pick<IpcMain, 'handle' | 'removeHandler'> {}
 
@@ -46,6 +49,8 @@ export function registerManuscriptIpc(options: {
     projectSessionId: string,
     context: ProjectContext
   ): ManuscriptReplacementService => {
+    if (context.manifest?.manuscriptFormat === 'v2')
+      throw new Error('Manuscript replacement requires V1')
     let service = replacementServices.get(projectSessionId)
     if (service === undefined) {
       service = new ManuscriptReplacementService({
@@ -165,6 +170,22 @@ export function registerManuscriptIpc(options: {
       }
     }
 
+  handle(manuscriptIpcEndpoints.getLayout, (_input, context) => readManuscriptLayout(context), {
+    around: loadBoundary('manuscript.layout.load_failed', 'Manuscript layout load failed')
+  })
+  handle(
+    manuscriptIpcEndpoints.updateLayout,
+    (input, context) => updateManuscriptLayout(context, input.layout),
+    { around: lifecycle('manuscript.layout.update') }
+  )
+  handle(manuscriptIpcEndpoints.copySection, (input, context) => copySection(context, input), {
+    around: lifecycle('manuscript.section.copy', ({ sectionId, format, includeDraft }) => ({
+      sectionId,
+      format,
+      includeDraft
+    }))
+  })
+
   handle(
     manuscriptIpcEndpoints.workspace,
     (parsed, context) => {
@@ -236,9 +257,15 @@ export function registerManuscriptIpc(options: {
     async (parsed, context) => {
       const created = context.manuscript.createSection(parsed.create)
       try {
-        await context.editorPersistence.materialize(
-          context.manuscript.getRevision(created.currentRevisionId)
-        )
+        if (context.manifest?.manuscriptFormat === 'v2') {
+          await context.editorPersistence.materializeV2(
+            context.database.read((db) => readV2Section(db, created.sectionId)),
+            () => options.manager.assertActiveSession(parsed.projectSessionId)
+          )
+        } else
+          await context.editorPersistence.materialize(
+            context.manuscript.getRevision(created.currentRevisionId)
+          )
       } catch (err) {
         reportIpcFailure(
           options.logger,
@@ -277,6 +304,8 @@ export function registerManuscriptIpc(options: {
   handle(
     manuscriptIpcEndpoints.moveSection,
     (parsed, context) => {
+      if (context.manifest?.manuscriptFormat === 'v2')
+        throw new Error('V2 outline changes require review')
       context.manuscript.moveSection(parsed.move)
       return context.manuscript.getWorkspace()
     },
@@ -291,6 +320,8 @@ export function registerManuscriptIpc(options: {
   handle(
     manuscriptIpcEndpoints.deleteSection,
     async (parsed, context) => {
+      if (context.manifest?.manuscriptFormat === 'v2')
+        throw new Error('V2 outline changes require review')
       context.manuscript.deleteSection(parsed.delete)
       try {
         await context.editorPersistence.removeMaterialization(parsed.delete.sectionId)

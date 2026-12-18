@@ -1,7 +1,7 @@
 # WriteLLM Current Plan
 
 Status: Release 0.2026.11.2 is public with four platform installers.
-Recorded: 2026-12-13
+Recorded: 2026-12-18
 
 This file owns current delivery state, acceptance gates, and platform gaps.
 [Architecture](architecture.md) owns current system rules. [ADRs](adrs/) own decisions.
@@ -9,6 +9,18 @@ The [tracker](implementation-todo.md) links checkpoints. The [history log](histo
 Historical authorization records do not authorize new work.
 
 ## Current state
+
+### Editor V2 trial
+
+[Editor V2](prds/editor-v2.md) is available for local source trials under ADRs 097–100. V1 remains the default.
+[ADR 100](adrs/100-unified-output-and-reading.md) consolidates export into one `Export…` dialog across V1 and V2, retires the standalone `Preview` tab and global Publication Presets UI in favor of section-level copy and project-level `ManuscriptLayout` (migration `0055`), adds a non-authoritative V2 lightweight reading view when no local compiler is active, and upgrades V2 LaTeX export with readable filenames, ZIP/folder delivery, optional verified `references.bib`, submission `\cite{key}` mode, and single-file merging.
+Windows x64 passed the [focused verification](history/implementation-log.md#2026-12-18-unified-export-section-copy-and-reading-surface) for creation, draft recovery, V1 isolation, compiler-free reading, section copy, project layout, and V2 LaTeX export.
+The native Windows and macOS apps cannot compile. They support source editing, the draft reading view, saved previews, and unverified LaTeX project export.
+Publishing a conversion, approving a new body and submitting hand edits require a qualified compiler.
+The [Linux provisioning guide](editor-v2-compiler.md) describes the signed offline toolchain.
+Rootless Podman, distribution licenses, packaged isolation, old-client refusal, Overleaf/macOS/Linux runtime checks, and the PRD performance targets still require qualification.
+
+### Knowledge and references
 
 The Knowledge view now separates library queries, file details, menu actions, and Zotero review under [ADR 086](adrs/086-issue-18-engineering-quality.md).
 Main ties each import preview to the selected export and project session. Six test suites share project setup and cleanup.
@@ -343,6 +355,9 @@ Known open defects:
   Its repair requires minimatch 11, which electron-builder does not declare.
 
 ## Current authorized work
+
+Editor V2 implementation is authorized under ADRs 097–099. Platform qualification and distribution remain open.
+Unified export, project-level Manuscript Layout, Preview tab retirement, section copy, and V2 lightweight reading view are authorized under [ADR 100](adrs/100-unified-output-and-reading.md).
 
 The user authorizes an optional parallel ACP integration under ADR 096, with OpenCode and Codex live testing only. Claude Code and Antigravity remain integration-only without launch, probes, or provider-specific tests. No adapter installation or Pi fallback is implicit.
 

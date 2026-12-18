@@ -16,7 +16,10 @@ import { assertDatabaseIntegrity } from '../db/integrity'
 import { projectMigrations } from './migrations'
 import { readMigrationState, validateMigrationState } from '../db/migrations'
 import type { ProjectDatabase } from './project-database'
-import { PROJECT_DATABASE_APPLICATION_ID } from './project-database'
+import {
+  PROJECT_DATABASE_APPLICATION_ID,
+  validateProjectManuscriptFormat
+} from './project-database'
 import {
   readProjectManifest,
   writeProjectManifest,
@@ -33,7 +36,7 @@ import {
   resolveProjectPath,
   normalizeProjectRelativePath
 } from './project-paths'
-import { projectIdSchema } from '../../shared/contracts/projects'
+import { projectIdSchema, type ManuscriptFormat } from '../../shared/contracts/projects'
 import {
   assertJobPersistenceBoundary,
   assertNoPersistedMineruCapabilities
@@ -348,10 +351,15 @@ export async function createProjectSnapshot(options: {
       validateProjectDatabaseIdentity(backupDatabase, options.manifest.projectId)
       assertNoPersistedMineruCapabilities(backupDatabase)
       assertJobPersistenceBoundary(backupDatabase)
-      validateMigrationState(backupDatabase, {
+      const { schemaVersion } = validateMigrationState(backupDatabase, {
         databaseRole: 'project',
         migrations: projectMigrations
       })
+      validateProjectManuscriptFormat(
+        backupDatabase,
+        options.manifest.manuscriptFormat ?? 'v1',
+        schemaVersion
+      )
       inventory = await options.inventoryFromBackup(backupDatabase)
     } finally {
       backupDatabase.close()
@@ -527,6 +535,11 @@ export async function restoreProjectSnapshot(options: {
         if (state.schemaVersion !== snapshot.projectDatabaseSchemaVersion) {
           throw new Error('Snapshot database schema version does not match manifest')
         }
+        validateProjectManuscriptFormat(
+          database,
+          projectManifest.manuscriptFormat ?? 'v1',
+          state.schemaVersion
+        )
         if (schemaMigrationsHash(database) !== snapshot.schemaMigrationsSha256) {
           throw new Error('Snapshot database migration checksum does not match manifest')
         }
@@ -587,6 +600,7 @@ export async function restoreProjectDatabase(options: {
   projectRoot: string
   candidateDatabase: string
   projectId: string
+  manuscriptFormat?: ManuscriptFormat
   log: Pick<Logger, 'info' | 'error'>
 }): Promise<{ preRestoreBackup: string; quarantine: string }> {
   projectIdSchema.parse(options.projectId)
@@ -608,10 +622,11 @@ export async function restoreProjectDatabase(options: {
         validateProjectDatabaseIdentity(database, options.projectId)
         assertNoPersistedMineruCapabilities(database)
         assertJobPersistenceBoundary(database)
-        validateMigrationState(database, {
+        const { schemaVersion } = validateMigrationState(database, {
           databaseRole: 'project',
           migrations: projectMigrations
         })
+        validateProjectManuscriptFormat(database, options.manuscriptFormat ?? 'v1', schemaVersion)
       }
     })
     current = new Database(databasePath, { fileMustExist: true })
@@ -650,10 +665,11 @@ export async function restoreProjectDatabase(options: {
           validateProjectDatabaseIdentity(database, options.projectId)
           assertNoPersistedMineruCapabilities(database)
           assertJobPersistenceBoundary(database)
-          validateMigrationState(database, {
+          const { schemaVersion } = validateMigrationState(database, {
             databaseRole: 'project',
             migrations: projectMigrations
           })
+          validateProjectManuscriptFormat(database, options.manuscriptFormat ?? 'v1', schemaVersion)
         }
       })
       await rename(databasePath, quarantine)

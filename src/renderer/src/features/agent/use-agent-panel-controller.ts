@@ -34,7 +34,7 @@ import {
   type ComposerCommand,
   type SkillMentionCandidate
 } from './agent-panel-logic'
-import type { AgentPanelProps } from './agent-panel'
+import type { AgentPanelProps, ManuscriptAgentContext } from './agent-panel'
 import { useAgentPanelRuntimeState } from './use-agent-panel-runtime-state'
 import { useAgentPanelConversationActions } from './use-agent-panel-conversation-actions'
 import { useAgentPanelSessionActions } from './use-agent-panel-session-actions'
@@ -142,6 +142,15 @@ export function useAgentPanelController(props: AgentPanelProps) {
   const latestRun = runs[0] ?? null
   const modelSelection = activeSession?.modelSelection ?? providerCatalog.defaultSelection
   const waitingProposal = proposals.find((proposal) => proposal.status === 'pending')
+  const proposalState = proposals
+    .map(({ proposalId, status }) => `${proposalId}:${status}`)
+    .join('|')
+  const previousProposalState = useRef('')
+  useEffect(() => {
+    if (!props.v2 || previousProposalState.current === proposalState) return
+    previousProposalState.current = proposalState
+    window.dispatchEvent(new Event('writellm-v2-refresh'))
+  }, [proposalState, props.v2])
   const generatingProposal = proposals.find((proposal) => proposal.status === 'generating')
   const localWorkflowState = deriveAgentWorkflowState({
     awaitingInput: activeRun !== null && pendingQuestion !== null,
@@ -328,7 +337,7 @@ export function useAgentPanelController(props: AgentPanelProps) {
   })
 
   const startRun = async (
-    content: string,
+    content: string | { prompt: string; passage: NonNullable<ManuscriptAgentContext['passage']> },
     approvedProposalId?: string,
     allowWhileBusy = false,
     skipEditorFlush = false,
@@ -339,7 +348,8 @@ export function useAgentPanelController(props: AgentPanelProps) {
     commentThreadIds?: readonly string[]
   ): Promise<boolean> => {
     if (speech.blocksSubmit()) return false
-    const trimmed = content.trim()
+    const passage = typeof content === 'string' ? undefined : content.passage
+    const trimmed = (typeof content === 'string' ? content : content.prompt).trim()
     const attachmentIds =
       quickAction === undefined &&
       approvedProposalId === undefined &&
@@ -414,6 +424,7 @@ export function useAgentPanelController(props: AgentPanelProps) {
         runPrompt = delegation.prompt
       }
       const run = await window.desktop.agent.startRun({
+        ...(passage ? { passage } : {}),
         projectSessionId: props.projectSessionId,
         agentSessionId: session.agentSessionId,
         ...(quickAction === undefined
@@ -451,6 +462,21 @@ export function useAgentPanelController(props: AgentPanelProps) {
     }
   }
   const startRunRef = useRef(startRun)
+  const withManuscriptContext = (content: string): string => {
+    const context = props.manuscriptContext
+    if (!context || context.passage) return content
+    return `${content.trim()}\n\nManuscript context\n${context.text}`.trim()
+  }
+  const submitPrompt = async (): Promise<void> => {
+    const context = props.manuscriptContext
+    if (
+      (await startRun(
+        context?.passage ? { prompt, passage: context.passage } : withManuscriptContext(prompt)
+      )) &&
+      context
+    )
+      props.onManuscriptContextConsumed?.(context)
+  }
   startRunRef.current = startRun
 
   useEffect(() => {
@@ -659,13 +685,15 @@ export function useAgentPanelController(props: AgentPanelProps) {
       const input = {
         projectSessionId: props.projectSessionId,
         agentRunId: activeRun.agentRunId,
-        content: prompt.trim(),
+        content: withManuscriptContext(prompt).trim(),
+        passage: props.manuscriptContext?.passage,
         attachmentIds: imageDraft.attachmentIds
       }
       if (delivery === 'steer') await window.desktop.agent.steerRun(input)
       else await window.desktop.agent.followUpRun(input)
       if (runtime.activeSessionIdRef.current === activeRun.agentSessionId) setPrompt('')
       imageDraft.clear(activeRun.agentSessionId, input.attachmentIds)
+      if (props.manuscriptContext) props.onManuscriptContextConsumed?.(props.manuscriptContext)
     } catch (cause) {
       reportRendererOperationError(cause, 'agent-panel.operation')
       if (await reconcileInactiveRun(activeRun.agentRunId)) return
@@ -1049,6 +1077,7 @@ export function useAgentPanelController(props: AgentPanelProps) {
     canCompact,
     restoreSession,
     startRun,
+    submitPrompt,
     stopRun,
     answerUserQuestion,
     declineUserQuestion,

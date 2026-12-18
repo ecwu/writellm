@@ -24,6 +24,7 @@ import { registerBunOAuthFlows } from '@earendil-works/pi-ai/bun-oauth'
 import { isAbsolute, join } from 'node:path'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
 import { registerAppProtocol, registerAppScheme } from './bootstrap/protocol'
+import { registerV2Protocol } from './editor-v2/rendering'
 import { createShutdownCoordinator } from './bootstrap/shutdown-coordinator'
 import { createWindow } from './bootstrap/windows'
 import { createProjectDialogTestSelection } from './ipc/project-dialog-test-seam'
@@ -364,6 +365,7 @@ if (!hasSingleInstanceLock) {
         log: loggerSystem.createModuleLogger('manuscript', 'asset-preview')
       })
 
+      registerV2Protocol(loggerSystem.createModuleLogger('manuscript', 'editor-v2'))
       registerAppProtocol(
         join(__dirname, '../renderer'),
         async (request) => (await assetPreview.handle(request)) ?? pdfPreview.handle(request)

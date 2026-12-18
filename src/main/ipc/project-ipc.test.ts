@@ -381,6 +381,23 @@ describe('project IPC', () => {
     expect(JSON.stringify(result)).not.toContain('/private/')
   })
 
+  it('applies the project layout independently of legacy application presets', async () => {
+    const { invoke, manager, projectDialog } = harness(openSnapshot)
+    projectDialog.showSaveDialog.mockResolvedValue({ canceled: false, filePath: '/chosen/export' })
+    await invoke(IPC_CHANNELS.projectManuscriptExport, {
+      projectSessionId: sessionId,
+      kind: 'pdf',
+      layout: { pageSize: 'letter', margins: 'wide', includeReferences: false }
+    })
+    expect(manager.exportManuscript).toHaveBeenCalledWith(sessionId, '/chosen/export', 'pdf', {
+      ...publicationOptions,
+      pageSize: 'letter',
+      marginsMm: { top: 32, right: 32, bottom: 32, left: 32 },
+      includeReferences: false,
+      includeTableOfContents: false
+    })
+  })
+
   it('routes PDF exports without exposing the selected destination', async () => {
     const { invoke, manager, projectDialog } = harness(openSnapshot)
     projectDialog.showSaveDialog.mockResolvedValue({

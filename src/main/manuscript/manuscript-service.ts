@@ -31,6 +31,8 @@ import {
   blockNoteDocumentSchema
 } from '../../shared/contracts/manuscript'
 import { buildManuscriptReferenceIndex } from '../../shared/readable-citation'
+import { readV2Section } from '../editor-v2/revisions'
+import type { V2Section } from '../editor-v2/types'
 import {
   applyReplacementOperations,
   type ReplacementOperation
@@ -50,7 +52,13 @@ import {
 } from './content'
 import { updateCommentAnchors } from './comment-anchor-mapping'
 import { ManuscriptRepository, type SectionRevisionMetadataRow } from './manuscript-repository'
-import { SectionRepository, type SectionRevisionWriteInput } from './section-repository'
+import {
+  assertBlockNoteManuscript,
+  manuscriptFormat,
+  SectionRepository,
+  type SectionRevisionWriteInput
+} from './section-repository'
+import { buildV2ReferenceIndex, TEX_SECTION_SCHEMA_VERSION } from './tex-section-content'
 
 const appendRevisionMetadataSchema = appendSectionRevisionInputSchema.omit({ content: true })
 
@@ -205,7 +213,6 @@ export class ManuscriptService {
   createSection(input: CreateSectionInput): Section {
     const parsed = createSectionInputSchema.parse(input)
     const sectionId = this.#createId()
-    const prepared = prepareSectionContent([], sectionId)
     const revisionId = this.#createId()
     const now = this.#now().toISOString()
     const startedAt = Date.now()
@@ -268,7 +275,7 @@ export class ManuscriptService {
           revisionNumber: 1,
           source: 'bootstrap',
           sourceClass: 'manual_checkpoint',
-          prepared,
+          ...(manuscriptFormat(database) === 'v2' ? { fragments: [] } : { content: [] }),
           priorRevisionId: null,
           agentRunId: null,
           agentToolCallId: null,
@@ -315,6 +322,7 @@ export class ManuscriptService {
     const now = this.#now().toISOString()
     try {
       const rows = this.#database.immediate((database) => {
+        assertBlockNoteManuscript(database)
         const manuscript = this.#primary(database)
         assertOutlineVersion(manuscript, input.baseOutlineVersion)
         const brief = this.#repository.latestBrief(manuscript.manuscript_id, database)
@@ -686,6 +694,7 @@ export class ManuscriptService {
       if (hasAnyLineage) throw new TypeError('Editor revisions cannot include agent lineage')
       const prepared = prepareValidatedSectionContent(parsed.content, parsed.sectionId)
       const { row, unchanged } = this.#database.immediate((database) => {
+        assertBlockNoteManuscript(database)
         const manuscript = this.#primary(database)
         const section = this.#repository.section(parsed.sectionId, database)
         if (section === undefined || section.manuscript_id !== manuscript.manuscript_id) {
@@ -749,6 +758,7 @@ export class ManuscriptService {
   }): ReplacementBatchResult {
     const transactionStartedAt = performance.now()
     const rows = this.#database.immediate((database) => {
+      assertBlockNoteManuscript(database)
       const manuscript = this.#primary(database)
       assertOutlineVersion(manuscript, input.outlineVersion)
       const now = this.#now().toISOString()
@@ -821,6 +831,7 @@ export class ManuscriptService {
     appliedRevisionId: string
   }): SectionRevision {
     const row = this.#database.immediate((database) => {
+      assertBlockNoteManuscript(database)
       const manuscript = this.#primary(database)
       const section = this.#repository.section(input.sectionId, database)
       if (section === undefined || section.manuscript_id !== manuscript.manuscript_id) {
@@ -907,7 +918,8 @@ export class ManuscriptService {
   assemble(): ManuscriptAssembly {
     return this.#projectCurrentManuscript(
       (revisionId, database) => this.#repository.revision(revisionId, database),
-      revisionFromRow
+      revisionFromRow,
+      'v1'
     )
   }
 
@@ -918,7 +930,31 @@ export class ManuscriptService {
     )
   }
 
+  captureV2AgentSnapshot(): { workspace: ManuscriptWorkspace; sections: V2Section[] } | undefined {
+    return this.#database.read((database) =>
+      database.transaction(() => {
+        if (manuscriptFormat(database) !== 'v2') return undefined
+        const workspace = this.#projectCurrentManuscript(
+          (revisionId, current) => this.#repository.revisionMetadata(revisionId, current),
+          revisionSummaryFromRow,
+          'v2',
+          database
+        )
+        return {
+          workspace,
+          sections: workspace.sections.map(({ section }) =>
+            readV2Section(database, section.sectionId)
+          )
+        }
+      })()
+    )
+  }
+
   getReferenceIndex(): ManuscriptReferenceIndex {
+    const capture = this.captureV2AgentSnapshot()
+    if (capture !== undefined) {
+      return buildV2ReferenceIndex(capture.workspace.outlineVersion, capture.sections)
+    }
     return buildManuscriptReferenceIndex(this.assemble())
   }
 
@@ -927,9 +963,15 @@ export class ManuscriptService {
     Revision extends SectionRevisionSummary
   >(
     readRevision: (revisionId: string, database: Database.Database) => Row | undefined,
-    projectRevision: (row: Row) => Revision
+    projectRevision: (row: Row) => Revision,
+    requiredFormat?: 'v1' | 'v2',
+    connection?: Database.Database
   ) {
-    const snapshot = this.#database.read((database) => {
+    const readSnapshot = (database: Database.Database) => {
+      const format = manuscriptFormat(database)
+      if (requiredFormat !== undefined && format !== requiredFormat) {
+        throw new Error('Manuscript format is unsupported for this operation')
+      }
       const manuscript = this.#primary(database)
       const brief = this.#repository.latestBrief(manuscript.manuscript_id, database)
       if (brief === undefined) throw new Error('Primary manuscript brief is missing')
@@ -938,11 +980,13 @@ export class ManuscriptService {
       ).map((section) => {
         const revision = readRevision(section.current_revision_id, database)
         if (revision === undefined) throw new Error('Section current revision is missing')
-        assertCurrentCountAlgorithm(revision)
+        assertCurrentCountAlgorithm(revision, format)
         return { section, revision }
       })
       return { manuscript, brief, sections }
-    })
+    }
+    const snapshot =
+      connection === undefined ? this.#database.read(readSnapshot) : readSnapshot(connection)
     const sections = snapshot.sections.map(({ section, revision }) => ({
       section: sectionFromRow(section),
       revision: projectRevision(revision)
@@ -1054,7 +1098,10 @@ function revisionSummaryFromRow(row: SectionRevisionMetadataRow): SectionRevisio
     revisionNumber: row.revision_number,
     source: row.source,
     sourceClass: row.source_class,
-    contentSchemaVersion: contentSchemaVersionFromRow(row),
+    contentSchemaVersion:
+      row.content_schema_version === TEX_SECTION_SCHEMA_VERSION
+        ? TEX_SECTION_SCHEMA_VERSION
+        : contentSchemaVersionFromRow(row),
     contentHash: row.content_hash,
     priorRevisionId: row.prior_revision_id,
     wordCount: row.word_count,
@@ -1087,10 +1134,15 @@ function countAlgorithmVersionFromRow(row: SectionRevisionMetadataRow): 1 | 2 {
   return row.count_algorithm_version
 }
 
-function assertCurrentCountAlgorithm(row: SectionRevisionMetadataRow): void {
+function assertCurrentCountAlgorithm(
+  row: SectionRevisionMetadataRow,
+  format: 'v1' | 'v2' = 'v1'
+): void {
+  const expectedVersion =
+    format === 'v2' ? TEX_SECTION_SCHEMA_VERSION : SECTION_CONTENT_SCHEMA_VERSION
   if (
     row.count_algorithm_version !== SECTION_COUNT_ALGORITHM_VERSION ||
-    row.content_schema_version !== SECTION_CONTENT_SCHEMA_VERSION
+    row.content_schema_version !== expectedVersion
   ) {
     throw new Error('Current section revision schema version is stale')
   }

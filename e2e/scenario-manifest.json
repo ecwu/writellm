@@ -2,6 +2,10 @@
   "format": "writellm-e2e-scenarios",
   "version": 1,
   "scenarios": [
+    { "id": "editor-v2.create-manuscript", "tiers": [] },
+    { "id": "editor-v2.draft-recovery-without-compiler", "tiers": [] },
+    { "id": "editor-v2.reading-and-export", "tiers": [] },
+    { "id": "editor-v2.v1-isolation", "tiers": [] },
     { "id": "knowledge.parse-bound-source-restart", "tiers": ["packaged"] },
     { "id": "providers.purpose-embedding", "tiers": ["packaged"] },
     { "id": "providers.purpose-rerank", "tiers": ["packaged"] },

@@ -16,9 +16,9 @@ import { useKnowledgeLibrary } from './use-knowledge-library'
 export function KnowledgeManager(props: {
   projectSessionId: string
   onOpenManuscript(): void
-  onInsertCitation(citationKey: string): void
+  onInsertCitation?(citationKey: string): void
+  v2?: boolean
   onOpenNotebook?(): void
-  onOpenPreview(): void
   onOpenAssets(): void
   onOpenChecks(): void
   onOpenReferences(): void
@@ -67,7 +67,6 @@ export function KnowledgeManager(props: {
       >
         <WorkspaceRail
           activeWorkspace='knowledge'
-          onOpenPreview={props.onOpenPreview}
           onOpenKnowledge={() => undefined}
           onOpenNotebook={props.onOpenNotebook}
           onOpenAssets={props.onOpenAssets}
@@ -143,6 +142,7 @@ export function KnowledgeManager(props: {
           ) : null}
           {selectedReference !== undefined && selectedItem === undefined ? (
             <ReferenceDetails
+              v2={props.v2}
               reference={selectedReference}
               onInsertCitation={props.onInsertCitation}
               onClose={() => setSelection(null)}
@@ -150,6 +150,7 @@ export function KnowledgeManager(props: {
             />
           ) : selectedItem ? (
             <KnowledgeDetails
+              v2={props.v2}
               projectSessionId={props.projectSessionId}
               item={selectedItem}
               reference={selectedReference}

@@ -1,16 +1,23 @@
+import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pino from 'pino'
 import { MainAgentTools } from '../agent/tools'
 import { MainAgentReadTools } from '../agent/read-tools'
+import { commitV2Section, readV2Section, undoTarget } from '../editor-v2/revisions'
+import type { V2Fragment } from '../../shared/contracts/editor-v2'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   initializeProjectDatabase,
   openProjectDatabase,
+  PROJECT_DATABASE_APPLICATION_ID,
   PROJECT_SCHEMA_VERSION,
   type ProjectDatabase
 } from '../project/project-database'
+import { openDatabase } from '../db/open-database'
+import { projectMigrations } from '../project/migrations'
+import { PROJECT_DATABASE_RELATIVE_PATH } from '../project/project-paths'
 import type { ProjectManifest } from '../project/project-manifest'
 import { CommentDomainError, ManuscriptCommentService } from './comment-service'
 import { ManuscriptService } from './manuscript-service'
@@ -27,7 +34,7 @@ const paragraph = (id: string, text: string) => ({
   children: []
 })
 
-async function fixture(): Promise<{
+async function fixture(manuscriptFormat?: ProjectManifest['manuscriptFormat']): Promise<{
   database: ProjectDatabase
   manuscript: ManuscriptService
   comments: ManuscriptCommentService
@@ -42,7 +49,8 @@ async function fixture(): Promise<{
     format: 'writellm-project',
     formatVersion: 1,
     projectId: '019c6a5c-8d34-7a8e-a602-3d37a52dc801',
-    createdAt: '2026-09-04T00:00:00.000Z'
+    createdAt: '2026-09-04T00:00:00.000Z',
+    ...(manuscriptFormat === undefined ? {} : { manuscriptFormat })
   }
   const database = await initializeProjectDatabase({
     projectRoot,
@@ -270,6 +278,248 @@ describe('ManuscriptCommentService', () => {
   })
 })
 
+describe('Editor V2 comments', () => {
+  const fragment = (source: string): V2Fragment => ({ fragmentId: randomUUID(), source })
+
+  async function prepare(source: V2Fragment[]) {
+    const fixtures = await fixture('v2')
+    const { database, manuscript } = fixtures
+    const [section] = manuscript.listSections()
+    const { sectionId } = section
+    const commit = (fragments: V2Fragment[]) =>
+      database.immediate((db) =>
+        commitV2Section(db, { ...readV2Section(db, sectionId), fragments }, 'manual')
+      )
+    const revision = commit(source)
+    const create = (item: V2Fragment, from: number, to: number) =>
+      fixtures.comments.create({
+        projectSessionId,
+        sectionId,
+        revisionId: revision.revisionId,
+        fragmentId: item.fragmentId,
+        from,
+        to,
+        quote: item.source.slice(from, to),
+        body: 'Clarify this.'
+      })
+    return { ...fixtures, sectionId, revision, commit, create }
+  }
+
+  it('pins exact UTF-16 ranges to the accepted revision and reopens them from disk', async () => {
+    const first = fragment('🙂 重复 文字\n\n')
+    const second = fragment(first.source)
+    const f = await prepare([first, second])
+    try {
+      const thread = f.create(second, 3, 5)
+      f.create(first, 3, 5)
+      const target = {
+        projectSessionId,
+        sectionId: f.sectionId,
+        revisionId: f.revision.revisionId,
+        fragmentId: first.fragmentId,
+        from: 6,
+        to: 8,
+        quote: '文 字',
+        body: 'Wrong quote.'
+      }
+      expect(() => f.comments.create(target)).toThrow('does not match')
+      expect(() => f.create(first, 1, 2)).toThrow('does not match')
+      const updated = f.commit([{ ...second, source: `前缀 ${second.source}` }, first])
+      expect(() => f.create(first, 3, 5)).toThrow('no longer current')
+      const listed = f.comments.list({
+        projectSessionId,
+        sectionId: f.sectionId,
+        status: 'all',
+        query: '',
+        limit: 50
+      })
+      expect(listed.threads[0]?.threadId).toBe(thread.threadId)
+      expect(listed.threads[0]?.anchor).toMatchObject({
+        status: 'attached',
+        currentRevisionId: updated.revisionId,
+        segments: [{ blockId: second.fragmentId, from: 6, to: 8 }]
+      })
+      f.database.close()
+      const reopened = await openProjectDatabase({
+        manifest: f.manifest,
+        projectRoot: f.projectRoot,
+        applicationVersion: 'test',
+        log
+      })
+      try {
+        const manuscript = new ManuscriptService({
+          database: reopened,
+          projectId: f.manifest.projectId,
+          log
+        })
+        const comments = new ManuscriptCommentService({
+          database: reopened,
+          manuscript,
+          projectSessionId,
+          log
+        })
+        expect(comments.read(thread.threadId).anchor).toEqual(listed.threads[0]?.anchor)
+      } finally {
+        reopened.close()
+      }
+    } finally {
+      f.database.close()
+    }
+  })
+
+  it('preserves ambiguous discussions, restores on Undo and honors later relinking', async () => {
+    const first = fragment('same same')
+    const second = fragment('other')
+    const f = await prepare([first, second])
+    try {
+      const thread = f.create(first, 0, 4)
+      const head = f.commit([{ ...first, source: 'same' }, second])
+      const lost = f.comments.read(thread.threadId)
+      expect(lost.anchor).toMatchObject({ status: 'orphaned', currentRevisionId: head.revisionId })
+      const undo = () =>
+        f.database.immediate((db) => commitV2Section(db, undoTarget(db, f.sectionId), 'undo'))
+      const restored = undo()
+      expect(f.comments.read(thread.threadId).anchor).toMatchObject({
+        status: 'attached',
+        currentRevisionId: restored.revisionId,
+        segments: thread.anchor.segments
+      })
+      const changed = f.commit([{ ...first, source: 'same' }, second])
+      const relinkTarget = {
+        projectSessionId,
+        threadId: thread.threadId,
+        expectedVersion: f.comments.read(thread.threadId).version,
+        revisionId: changed.revisionId,
+        fragmentId: second.fragmentId,
+        from: 0,
+        to: 5,
+        quote: 'other'
+      }
+      expect(() =>
+        f.comments.reanchor({ ...relinkTarget, expectedVersion: thread.version })
+      ).toThrow('thread changed')
+      expect(() => f.comments.reanchor({ ...relinkTarget, revisionId: head.revisionId })).toThrow(
+        'no longer current'
+      )
+      f.comments.reanchor(relinkTarget)
+      undo()
+      const relinked = f.comments.read(thread.threadId)
+      expect(relinked.anchor).toMatchObject({
+        status: 'attached',
+        quote: 'other',
+        segments: [{ blockId: second.fragmentId, from: 0, to: 5 }]
+      })
+      expect(relinked.messages).toEqual(thread.messages)
+    } finally {
+      f.database.close()
+    }
+  })
+
+  it('rolls back remapping and its history with a rejected revision transaction', async () => {
+    const first = fragment('first target')
+    const f = await prepare([first])
+    try {
+      const thread = f.create(first, 6, 12)
+      expect(() =>
+        f.database.immediate((db) => {
+          commitV2Section(db, { ...f.revision, fragments: [] }, 'manual')
+          throw new Error('Review rejected')
+        })
+      ).toThrow('Review rejected')
+      expect(f.comments.read(thread.threadId)).toEqual(thread)
+      expect(f.database.immediate((db) => readV2Section(db, f.sectionId))).toEqual(f.revision)
+    } finally {
+      f.database.close()
+    }
+  })
+
+  it('maps a unique fragment split and merge, and preserves ambiguity when the split repeats', async () => {
+    const original = fragment('Alpha\n\nBeta')
+    const f = await prepare([original, fragment('End')])
+    try {
+      const thread = f.create(original, 3, 9)
+      const left = fragment('Alpha\n\n')
+      const right = fragment('Beta')
+      f.commit([left, right, fragment('New end')])
+      expect(f.comments.read(thread.threadId).anchor.segments).toEqual([
+        { blockId: left.fragmentId, from: 3, to: 7 },
+        { blockId: right.fragmentId, from: 0, to: 2 }
+      ])
+      const merged = fragment(original.source)
+      f.commit([merged, fragment('Different end')])
+      expect(f.comments.read(thread.threadId).anchor).toMatchObject({
+        status: 'attached',
+        segments: [
+          { blockId: merged.fragmentId, from: 3, to: 7 },
+          { blockId: merged.fragmentId, from: 7, to: 9 }
+        ]
+      })
+      f.commit([left, right, fragment(left.source), fragment(right.source)])
+      expect(f.comments.read(thread.threadId).anchor.status).toBe('orphaned')
+    } finally {
+      f.database.close()
+    }
+  })
+
+  it('does not reattach deleted text to a surviving fragment with the same combined source', async () => {
+    const first = fragment('Alpha')
+    const unrelated = fragment('AlphaBeta')
+    const f = await prepare([first, fragment('Beta'), unrelated])
+    try {
+      const thread = f.create(first, 0, 5)
+      f.commit([unrelated])
+      expect(f.comments.read(thread.threadId).anchor.status).toBe('orphaned')
+    } finally {
+      f.database.close()
+    }
+  })
+
+  it('requires every source page and a later model request to resolve a delegated comment', async () => {
+    const first = fragment(`Text ${'x'.repeat(16_384)}`)
+    const second = fragment('Other')
+    const f = await prepare([first, second])
+    try {
+      const thread = f.create(first, 0, 4)
+      const sessionId = randomUUID()
+      const runId = randomUUID()
+      seedAgent(f.database, sessionId, runId)
+      authorizeComments(f.database, f.comments, sessionId, runId, [thread.threadId])
+      const read = f.comments.readForAgent(thread.threadId, runId, 'thread-request')
+      const tools = readTools(f.manuscript)
+      const readSection = async (
+        args: Parameters<ManuscriptCommentService['recordSectionRead']>[3]
+      ) => {
+        const result = await tools.execute({
+          toolName: 'read_section',
+          args,
+          editorContext: { activeSectionId: null, activeBlockId: null, selectedBlockIds: [] },
+          signal: new AbortController().signal
+        })
+        f.comments.recordSectionRead(runId, 'source-request', result, args)
+      }
+      const resolve = (modelRequestId: string) =>
+        f.comments.resolveForAgent(
+          {
+            threadId: read.threadId,
+            expectedVersion: read.version,
+            resolutionNote: 'Verified both fragments.',
+            operationId: 'v2-verify'
+          },
+          { sessionId, runId, modelRequestId }
+        )
+      await readSection({ sectionId: f.sectionId, view: 'summary', limit: 50 })
+      const args = { sectionId: f.sectionId, view: 'source' as const, fragmentId: first.fragmentId }
+      await readSection({ ...args, offset: 16_384 })
+      expect(() => resolve('decision-request')).toThrow('Read the current thread and full section')
+      await readSection({ ...args, offset: 0 })
+      expect(() => resolve('source-request')).toThrow('subsequent model request')
+      expect(resolve('decision-request').status).toBe('resolved')
+    } finally {
+      f.database.close()
+    }
+  })
+})
+
 function seedAgent(database: ProjectDatabase, sessionId: string, runId: string): void {
   const now = '2026-09-04T01:30:00.000Z'
   database.immediate((native) => {
@@ -493,38 +743,45 @@ describe('comment project recovery', () => {
       segments: [{ blockId: 'body', from: 0, to: 6 }],
       body: 'Preserve this discussion'
     })
-    f.database.immediate((db) =>
-      db.exec(`
-      DROP INDEX IF EXISTS parse_tasks_remote_source_idx;
-      ALTER TABLE parse_tasks DROP COLUMN provider_config_id;
-      ALTER TABLE parse_tasks DROP COLUMN provider_source_id;
-      ALTER TABLE agent_sessions DROP COLUMN image_model_id;
-      ALTER TABLE agent_sessions DROP COLUMN image_source_id;
-      DROP TABLE agent_attachments;
-      DROP VIEW agent_conversation_history;
-      DROP TABLE agent_history_references;
-      DROP TABLE agent_conversation_forks;
-      DROP VIEW agent_effective_events;
-      DROP TRIGGER agent_edit_proposal_effect;
-      DROP TRIGGER agent_edit_comment_effect;
-      DROP TABLE agent_message_replacements;
-      DROP TABLE agent_edit_effects;
-      DROP TABLE manuscript_comment_anchor_history;
-      DROP TABLE manuscript_comment_delegations;
-      DROP TABLE manuscript_comment_changes;
-      ALTER TABLE manuscript_comment_threads DROP COLUMN anchor_revision_id;
-      ALTER TABLE manuscript_comment_reads DROP COLUMN model_request_id;
-      ALTER TABLE manuscript_comment_reads DROP COLUMN section_model_request_id;
-      ALTER TABLE manuscript_comment_reads DROP COLUMN covered_blocks_json;
-      ALTER TABLE manuscript_comment_reads DROP COLUMN fragment_ranges_json;
-      DELETE FROM schema_migrations WHERE version >= 45;
-      UPDATE schema_manifest SET schema_version = 44 WHERE id = 1;
-      PRAGMA user_version = 44;
-    `)
-    )
     f.database.close()
+    const legacyRoot = await mkdtemp(join(tmpdir(), 'writellm-comments-v44-'))
+    directories.push(legacyRoot)
+    const legacy = await openDatabase({
+      path: join(legacyRoot, PROJECT_DATABASE_RELATIVE_PATH),
+      applicationId: PROJECT_DATABASE_APPLICATION_ID,
+      applicationVersion: 'test',
+      databaseRole: 'project',
+      migrations: projectMigrations.filter(({ version }) => version <= 44),
+      log
+    })
+    try {
+      legacy.immediate((db) => {
+        db.prepare('ATTACH DATABASE ? AS fixture').run(
+          join(f.projectRoot, PROJECT_DATABASE_RELATIVE_PATH)
+        )
+        db.pragma('defer_foreign_keys = ON')
+        const tables = [
+          'project_meta',
+          'manuscripts',
+          'manuscript_briefs',
+          'sections',
+          'section_revisions',
+          'manuscript_comment_threads',
+          'manuscript_comment_messages',
+          'manuscript_comment_events'
+        ]
+        for (const table of tables) {
+          const columns = (db.pragma(`main.table_info(${table})`) as Array<{ name: string }>)
+            .map(({ name }) => name)
+            .join(', ')
+          db.exec(`INSERT INTO main.${table} (${columns}) SELECT ${columns} FROM fixture.${table}`)
+        }
+      })
+    } finally {
+      legacy.close()
+    }
     const upgraded = await openProjectDatabase({
-      projectRoot: f.projectRoot,
+      projectRoot: legacyRoot,
       manifest: f.manifest,
       applicationVersion: 'test',
       log
@@ -535,7 +792,7 @@ describe('comment project recovery', () => {
       ])
       expect(upgraded.immediate((db) => db.pragma('foreign_key_check'))).toEqual([])
       expect(
-        (await readdir(join(f.projectRoot, '.writellm', 'backups'))).some((name) =>
+        (await readdir(join(legacyRoot, '.writellm', 'backups'))).some((name) =>
           name.startsWith(`migration-v44-to-v${PROJECT_SCHEMA_VERSION}-`)
         )
       ).toBe(true)

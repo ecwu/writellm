@@ -33,7 +33,6 @@ describe('SettingsCommand', () => {
       ['image', 'Image Generation'],
       ['speech', 'Speech Input'],
       ['skills', 'Writing Skills'],
-      ['publication', 'Publication'],
       ['shortcuts', 'Keyboard Shortcuts'],
       ['about', 'About & Diagnostics']
     ])

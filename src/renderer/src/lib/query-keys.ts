@@ -9,8 +9,7 @@ export const rendererQueryKeys = {
     appInfo: ['settings', 'app-info'] as const,
     providers: ['provider-settings'] as const,
     approvalMode: ['settings', 'default-agent-approval-mode'] as const,
-    skills: ['settings', 'writing-skills'] as const,
-    publicationPresets: ['settings', 'publication-presets'] as const
+    skills: ['settings', 'writing-skills'] as const
   },
   projectVersionHistory: {
     status: (projectSessionId: string) =>

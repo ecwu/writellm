@@ -22,6 +22,8 @@ interface ProjectCreationFieldsProps {
   projectNameError: string | null
   projectTemplates: ProjectTemplateSummary[]
   selectedTemplateId: string
+  manuscriptFormat?: 'v1' | 'v2'
+  onManuscriptFormatChange?(format: 'v1' | 'v2'): void
   autoFocus?: boolean
   onProjectNameChange: (name: string) => void
   onTemplateChange: (templateId: string) => void
@@ -34,6 +36,8 @@ export function ProjectCreationFields({
   projectNameError,
   projectTemplates,
   selectedTemplateId,
+  manuscriptFormat = 'v1',
+  onManuscriptFormatChange,
   autoFocus = false,
   onProjectNameChange,
   onTemplateChange,
@@ -42,6 +46,7 @@ export function ProjectCreationFields({
   const projectNameId = `${idPrefix}-project-name`
   const projectNameDescriptionId = `${projectNameId}-${projectNameError ? 'error' : 'hint'}`
   const projectTemplateId = `${idPrefix}-project-template`
+  const manuscriptFormatId = `${idPrefix}-manuscript-format`
   const selectedTemplate = projectTemplates.find(
     (template) => template.templateId === selectedTemplateId
   )
@@ -73,41 +78,57 @@ export function ProjectCreationFields({
         </FieldDescription>
       </Field>
 
-      <Field>
-        <FieldLabel htmlFor={projectTemplateId}>Starting template</FieldLabel>
-        <div className='flex gap-2'>
-          <Select value={selectedTemplateId} onValueChange={onTemplateChange}>
-            <SelectTrigger id={projectTemplateId} className='min-w-0 flex-1'>
-              <SelectValue placeholder='Blank project' />
+      {onManuscriptFormatChange ? (
+        <Field>
+          <FieldLabel htmlFor={manuscriptFormatId}>Manuscript editor</FieldLabel>
+          <Select value={manuscriptFormat} onValueChange={onManuscriptFormatChange}>
+            <SelectTrigger id={manuscriptFormatId}>
+              <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectGroup>
-                <SelectItem value='blank'>Blank project</SelectItem>
-                {projectTemplates.map((template) => (
-                  <SelectItem
-                    key={template.templateId}
-                    value={template.templateId}
-                    disabled={template.integrity !== 'ready'}
-                  >
-                    {template.name}
-                    {template.origin === 'user' ? ' · Mine' : ''}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
+              <SelectItem value='v1'>Editor V1 (rich text)</SelectItem>
+              <SelectItem value='v2'>Editor V2 (PDF and LaTeX)</SelectItem>
             </SelectContent>
           </Select>
-          {selectedTemplate?.origin === 'user' ? (
-            <Button type='button' variant='outline' onClick={onDeleteSelectedTemplate}>
-              Delete
-            </Button>
-          ) : null}
-        </div>
-        <FieldDescription>
-          {selectedTemplateId === 'blank'
-            ? 'Start with an empty Brief and one section.'
-            : (selectedTemplate?.description ?? 'This template is unavailable.')}
-        </FieldDescription>
-      </Field>
+        </Field>
+      ) : null}
+      {manuscriptFormat === 'v1' ? (
+        <Field>
+          <FieldLabel htmlFor={projectTemplateId}>Starting template</FieldLabel>
+          <div className='flex gap-2'>
+            <Select value={selectedTemplateId} onValueChange={onTemplateChange}>
+              <SelectTrigger id={projectTemplateId} className='min-w-0 flex-1'>
+                <SelectValue placeholder='Blank project' />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem value='blank'>Blank project</SelectItem>
+                  {projectTemplates.map((template) => (
+                    <SelectItem
+                      key={template.templateId}
+                      value={template.templateId}
+                      disabled={template.integrity !== 'ready'}
+                    >
+                      {template.name}
+                      {template.origin === 'user' ? ' · Mine' : ''}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            {selectedTemplate?.origin === 'user' ? (
+              <Button type='button' variant='outline' onClick={onDeleteSelectedTemplate}>
+                Delete
+              </Button>
+            ) : null}
+          </div>
+          <FieldDescription>
+            {selectedTemplateId === 'blank'
+              ? 'Start with an empty Brief and one section.'
+              : (selectedTemplate?.description ?? 'This template is unavailable.')}
+          </FieldDescription>
+        </Field>
+      ) : null}
     </FieldGroup>
   )
 }

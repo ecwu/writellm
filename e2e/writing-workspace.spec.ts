@@ -181,6 +181,26 @@ test(
   }
 )
 
+async function exportSavedMarkdown(page: Page, id?: string): Promise<void> {
+  await page.evaluate(async (id) => {
+    const projectSessionId = (await window.desktop.projects.lifecycle()).activeProject
+      ?.projectSessionId
+    if (!projectSessionId) throw new Error('Project missing')
+    const sectionId =
+      id ??
+      (await window.desktop.manuscript.workspace({ projectSessionId })).sections[0]?.section
+        .sectionId
+    if (!sectionId) throw new Error('Section missing')
+    const { revision } = await window.desktop.editor.loadSection({ projectSessionId, sectionId })
+    await window.desktop.editor.exportMarkdown({
+      projectSessionId,
+      sectionId,
+      sectionRevisionId: revision.sectionRevisionId,
+      contentHash: revision.contentHash
+    })
+  }, id)
+}
+
 async function currentEditorRevision(page: Page) {
   return page.evaluate(async () => {
     const lifecycle = await window.desktop.projects.lifecycle()
@@ -1242,7 +1262,7 @@ test(
 )
 
 test(
-  'edits a brief and nested outline, reorders sections, previews, and reopens identically',
+  'edits a brief and nested outline, reorders sections, copies metadata, and reopens identically',
   scenario('manuscript.workspace-survives-reopen', ['@packaged']),
   async ({ testRoot }) => {
     test.setTimeout(180_000)
@@ -1330,53 +1350,23 @@ test(
       await outlinePanel.getByRole('radio', { name: 'Completed', exact: true }).click()
       await expect(outlinePanel.getByTestId('outline-save-state')).toHaveText('Saved')
 
-      await expect(
-        outlinePanel.getByRole('button', { name: 'Preview all', exact: true })
-      ).toHaveCount(0)
       await outlinePanel.getByRole('button', { name: 'Done', exact: true }).click()
       await expect(outlinePanel).not.toBeVisible()
       await sectionEditor(launched.page).click()
       await launched.page.keyboard.press('End')
-      await launched.page.keyboard.type(' Preview flush draft')
-      await launched.page.getByRole('button', { name: 'Preview', exact: true }).click()
-      const previewWorkspace = launched.page.getByTestId('manuscript-preview-workspace')
-      const previewScroll = launched.page.getByTestId('whole-manuscript-preview-scroll')
-      const preview = launched.page.getByTestId('whole-manuscript-preview')
-      await expect(previewWorkspace).toBeVisible()
-      await expect(launched.page.getByRole('dialog')).toHaveCount(0)
-      await expect(preview).toBeVisible()
-      await expect(preview.getByRole('heading', { name: 'Conclusion' })).toBeVisible()
-      const previewText = await preview.textContent()
-      expect(previewText?.indexOf('Conclusion')).toBeLessThan(
-        previewText?.indexOf('Introduction') ?? 0
-      )
-      expect(previewText).toContain('Opening evidence')
-      expect(previewText).toContain('Final synthesis')
-      expect(previewText).toContain('Supporting context')
-      expect(previewText).toContain('Preview flush draft')
-      expect(previewText).not.toContain('Frame the opening evidence.')
-
-      await previewWorkspace.getByRole('button', { name: 'Brief preview', exact: true }).click()
-      const metadataPreview = previewWorkspace.getByTestId('metadata-preview')
-      await expect(metadataPreview).toContainText(manuscriptTitle)
-      await expect(metadataPreview.locator('dt')).toHaveCount(10)
-      await previewWorkspace.getByRole('button', { name: 'Copy all', exact: true }).click()
+      await launched.page.keyboard.type(' Saved section draft')
+      await pressAppShortcut(launched.page, 'ControlOrMeta+s')
+      await launched.page.getByRole('button', { name: 'Brief', exact: true }).click()
+      const briefCopy = launched.page.getByRole('dialog', { name: 'Manuscript brief' })
+      await briefCopy.getByRole('button', { name: 'Copy brief', exact: true }).click()
       await expect
-        .poll(() => launched.app.evaluate(({ clipboard }) => clipboard.readText()))
+        .poll(() =>
+          launched.app.evaluate(async ({ clipboard }) =>
+            (await clipboard.readText()).replaceAll('\r\n', '\n')
+          )
+        )
         .toContain(`Title:\n${manuscriptTitle}`)
-      await expect(
-        previewWorkspace.getByRole('button', { name: 'Copied', exact: true })
-      ).toBeVisible()
-      await previewWorkspace.getByRole('button', { name: 'Outline preview', exact: true }).click()
-      await expect(metadataPreview.getByRole('heading')).toHaveText([
-        '1 Conclusion',
-        '2 Introduction',
-        '2.1 Background'
-      ])
-      await expect(metadataPreview).toContainText('Frame the opening evidence.')
-      await expect(metadataPreview).toContainText('Completed')
-      await expect(metadataPreview).not.toContainText('Supporting context')
-      await launched.page.screenshot({ path: '.cache/verification/outline-preview.png' })
+      await briefCopy.getByRole('button', { name: 'Close', exact: true }).first().click()
       await launched.page.evaluate(() => {
         const original = navigator.clipboard.writeText.bind(navigator.clipboard)
         navigator.clipboard.writeText = async () => {
@@ -1384,52 +1374,23 @@ test(
           throw new DOMException('Fixture clipboard unavailable', 'NotAllowedError')
         }
       })
-      await previewWorkspace.getByRole('button', { name: 'Copy all', exact: true }).click()
-      await expect(previewWorkspace.getByRole('status')).toContainText('Copy failed.')
-      await previewWorkspace.getByRole('button', { name: 'Copy all', exact: true }).click()
+      const copyOutline = launched.page.getByRole('button', { name: 'Copy outline', exact: true })
+      await copyOutline.click()
+      await expect(
+        launched.page.getByText(/copy failed|could not copy|unable to copy/i).first()
+      ).toBeVisible()
+      await copyOutline.click()
       await expect
-        .poll(() => launched.app.evaluate(({ clipboard }) => clipboard.readText()))
+        .poll(() =>
+          launched.app.evaluate(async ({ clipboard }) =>
+            (await clipboard.readText()).replaceAll('\r\n', '\n')
+          )
+        )
         .toBe(
           '1 Conclusion\n\nObjective:\n\n\nStatus:\nCompleted\n\n2 Introduction\n\nObjective:\nFrame the opening evidence.\n\nStatus:\nDrafting\n\n2.1 Background\n\nObjective:\n\n\nStatus:\nPlanned'
         )
-      await previewWorkspace.getByRole('button', { name: 'Refresh', exact: true }).click()
-      await expect(metadataPreview).toContainText('Frame the opening evidence.')
-      await expect
-        .poll(() =>
-          metadataPreview.evaluate((element) => element.scrollWidth <= element.clientWidth)
-        )
-        .toBe(true)
-      await previewWorkspace.getByRole('button', { name: 'Markdown preview', exact: true }).click()
-      await expect(preview).toContainText('Preview flush draft')
-
-      await expect
-        .poll(() =>
-          previewWorkspace.evaluate((element) => {
-            const bounds = element.getBoundingClientRect()
-            return (
-              bounds.left >= 0 &&
-              bounds.right <= window.innerWidth &&
-              bounds.top >= 0 &&
-              bounds.bottom <= window.innerHeight &&
-              element.scrollWidth <= element.clientWidth
-            )
-          })
-        )
-        .toBe(true)
-      await expect
-        .poll(() => previewScroll.evaluate((element) => element.scrollWidth <= element.clientWidth))
-        .toBe(true)
-      await expect
-        .poll(() => preview.evaluate((element) => element.scrollWidth <= element.clientWidth))
-        .toBe(true)
-      await launched.page.keyboard.press('Escape')
-      await expect(preview).toBeVisible()
-      await expect(
-        launched.page.getByRole('button', { name: 'Preview', exact: true })
-      ).toHaveAttribute('data-active', 'true')
-      await launched.page.getByRole('button', { name: 'Manuscript', exact: true }).click()
       await expect(launched.page.getByLabel('Section title')).toHaveValue('Background')
-      await expect(sectionEditor(launched.page)).toContainText('Preview flush draft')
+      await expect(sectionEditor(launched.page)).toContainText('Saved section draft')
       await expect(
         launched.page.getByTestId(/^outline-section-/).filter({ hasText: 'Introduction' })
       ).toContainText('Drafting')
@@ -1470,43 +1431,15 @@ test(
       await updatedBrief.getByLabel('Additional instructions').fill(longInstructions)
       await updatedBrief.getByRole('button', { name: 'Save brief' }).click()
       await expect(updatedBrief.getByText('Saved', { exact: true })).toBeVisible()
-      await updatedBrief.getByRole('button', { name: 'Close', exact: true }).first().click()
-      await launched.page.getByRole('button', { name: 'Preview', exact: true }).click()
-      await expect(preview).toBeVisible()
-      await previewWorkspace.getByRole('button', { name: 'Brief preview', exact: true }).click()
-      await expect(metadataPreview).toContainText(longInstructions)
-      await expect(metadataPreview.locator('b')).toHaveCount(0)
-      await previewWorkspace.getByRole('button', { name: 'Copy all', exact: true }).click()
-      await expect
-        .poll(() => launched.app.evaluate(({ clipboard }) => clipboard.readText()))
-        .toContain(`Additional instructions:\n${longInstructions}`)
+      await updatedBrief.getByRole('button', { name: 'Copy brief', exact: true }).click()
       await expect
         .poll(() =>
-          metadataPreview.evaluate((element) => element.scrollWidth <= element.clientWidth)
-        )
-        .toBe(true)
-      await expect
-        .poll(() =>
-          launched.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
-        )
-        .toBe(true)
-      await expect
-        .poll(() =>
-          previewWorkspace.evaluate(
-            (element) => element.getBoundingClientRect().right <= window.innerWidth
+          launched.app.evaluate(async ({ clipboard }) =>
+            (await clipboard.readText()).replaceAll('\r\n', '\n')
           )
         )
-        .toBe(true)
-      await launched.page.screenshot({ path: '.cache/verification/brief-preview.png' })
-      await metadataPreview.getByText(longInstructions, { exact: true }).scrollIntoViewIfNeeded()
-      await launched.page.screenshot({ path: '.cache/verification/brief-preview-long.png' })
-      await previewWorkspace.getByRole('button', { name: 'Outline preview', exact: true }).click()
-      await expect(metadataPreview.getByRole('heading')).toHaveText([
-        '1 Conclusion',
-        '2 Introduction',
-        '2.1 Background'
-      ])
-      await launched.page.getByRole('button', { name: 'Manuscript', exact: true }).click()
+        .toContain(longInstructions)
+      await updatedBrief.getByRole('button', { name: 'Close', exact: true }).first().click()
 
       await launched.page
         .getByTestId(/^outline-section-/)
@@ -1716,9 +1649,6 @@ test(
       await expect(editor).toContainText('Local stale draft')
       await launched.page.getByRole('button', { name: 'Checks', exact: true }).click()
       await expect(launched.page.getByTestId('checks-workspace')).toHaveCount(0)
-      await expect(editor).toContainText('Local stale draft')
-      await launched.page.getByRole('button', { name: 'Preview', exact: true }).click()
-      await expect(launched.page.getByTestId('manuscript-preview-workspace')).toHaveCount(0)
       await expect(editor).toContainText('Local stale draft')
       await launched.page.getByRole('button', { name: 'Reload canonical version' }).click()
       await expect(editor).toContainText('External canonical update')
@@ -2637,28 +2567,9 @@ test(
 
       await launched.page.getByRole('button', { name: 'Edit outline', exact: true }).click()
       const outline = launched.page.getByRole('dialog', { name: 'Outline editor' })
-      await expect(outline.getByRole('button', { name: 'Preview all', exact: true })).toHaveCount(0)
       await outline.getByRole('button', { name: 'Done', exact: true }).click()
-      await launched.page.getByRole('button', { name: 'Preview', exact: true }).click()
-      const manuscriptPreview = launched.page.getByTestId('whole-manuscript-preview')
-      const manuscriptImage = manuscriptPreview.getByRole('img', { name: 'Edited uploaded pixel' })
-      await expect(manuscriptPreview).toBeVisible()
-      await expect(manuscriptPreview.getByRole('img', { name: 'Mermaid diagram' })).toBeVisible()
-      await expect(manuscriptPreview.getByText('Flow', { exact: true })).toBeVisible()
-      await expect(manuscriptPreview.getByRole('math')).toBeVisible()
-      await expect
-        .poll(() =>
-          manuscriptImage.evaluate((element) => (element as HTMLImageElement).naturalWidth)
-        )
-        .toBeGreaterThan(0)
-      expect(await manuscriptImage.getAttribute('src')).toMatch(
-        /^writellm:\/\/bundle\/project-asset\//
-      )
-      await launched.page.getByRole('button', { name: 'Manuscript', exact: true }).click()
-      await expect(manuscriptPreview).not.toBeVisible()
-
-      await launched.page.getByRole('button', { name: 'Section actions', exact: true }).click()
-      await launched.page.getByRole('menuitem', { name: 'Export Markdown', exact: true }).click()
+      await expect(renderedEditor.getByRole('img', { name: 'Edited uploaded pixel' })).toBeVisible()
+      await exportSavedMarkdown(launched.page)
       const exportsDirectory = join(projectRoot, 'manuscript', 'exports')
       await expect
         .poll(
@@ -2909,8 +2820,7 @@ test(
       await launched.page.keyboard.press('Escape')
       await expect(sectionEditor(launched.page)).toContainText('[Source: Alpha report, p. 1]')
 
-      await launched.page.getByRole('button', { name: 'Section actions', exact: true }).click()
-      await launched.page.getByRole('menuitem', { name: 'Export Markdown', exact: true }).click()
+      await exportSavedMarkdown(launched.page, ids.firstSectionId)
       const exportsDirectory = join(projectRoot, 'manuscript', 'exports')
       await expect
         .poll(async () => (await readdir(exportsDirectory)).filter((name) => name.endsWith('.md')))

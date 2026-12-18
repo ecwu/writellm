@@ -3,9 +3,11 @@ import { z } from 'zod'
 import type { AgentInteractionMode, AgentToolProfile, WritingToolGroup } from './contracts/agent'
 import {
   generateImageArgsSchema,
+  generateV2ImageArgsSchema,
   modelSubmitBriefChangeArgsSchema,
   modelSubmitOutlineChangeArgsSchema,
   modelSubmitSectionChangeArgsSchema,
+  modelSubmitV2SectionChangeArgsSchema,
   modelSubmitWritingRulesChangeWithReviewArgsSchema
 } from './contracts/agent-mutations'
 import {
@@ -20,6 +22,7 @@ import {
   readCitationsArgsSchema,
   readOutlineArgsSchema,
   readSectionArgsSchema,
+  readV2SectionArgsSchema,
   readWritingSkillArgsSchema,
   searchKnowledgeArgsSchema,
   searchManuscriptArgsSchema,
@@ -30,6 +33,7 @@ import {
   getWritingTaskArgsSchema,
   updateWritingTaskArgsSchema
 } from './contracts/writing-task'
+import type { ManuscriptFormat } from './contracts/projects'
 
 export interface AgentModelVisibleToolSpec {
   readonly name: AgentToolName
@@ -492,6 +496,26 @@ export const AGENT_MODEL_VISIBLE_TOOL_SPECS = [
   }
 ] as const satisfies readonly AgentModelVisibleToolSpec[]
 
+const V2_TOOL_OVERRIDES: Partial<
+  Record<AgentToolName, Pick<AgentModelVisibleToolSpec, 'description' | 'parameters'>>
+> = {
+  read_section: {
+    description:
+      'Read LaTeX fragment summaries, exact source chunks, or sanitized render diagnostics. For source use a fragmentId from summary.',
+    parameters: parameters(readV2SectionArgsSchema)
+  },
+  submit_section_change: {
+    description:
+      'Submit a reviewable LaTeX change with format v2, the exact base revision and hashes of fully read fragments.',
+    parameters: parameters(modelSubmitV2SectionChangeArgsSchema)
+  },
+  generate_image: {
+    description:
+      'Propose generating an image for a LaTeX section. Read the section and any fragment anchor before proposing the image.',
+    parameters: parameters(generateV2ImageArgsSchema)
+  }
+}
+
 export const AGENT_MODEL_VISIBLE_TOOL_ENVELOPE = AGENT_MODEL_VISIBLE_TOOL_SPECS.map((tool) => ({
   name: tool.name,
   description: tool.description,
@@ -561,18 +585,24 @@ export const AGENT_INTERACTION_MODE_TOOL_NAMES = {
 export function agentModelVisibleToolSpecs(
   profile: AgentToolProfile,
   activeGroups: readonly WritingToolGroup[] = [],
-  interactionMode: AgentInteractionMode = 'write'
+  interactionMode: AgentInteractionMode = 'write',
+  manuscriptFormat: ManuscriptFormat = 'v1'
 ): readonly AgentModelVisibleToolSpec[] {
   if (profile === 'writing') {
-    if (interactionMode !== 'write') {
-      const names = new Set<AgentToolName>(AGENT_INTERACTION_MODE_TOOL_NAMES[interactionMode])
-      return AGENT_MODEL_VISIBLE_TOOL_SPECS.filter((tool) => names.has(tool.name))
+    const names = new Set<AgentToolName>(
+      interactionMode === 'write'
+        ? WRITING_CORE_TOOL_NAMES
+        : AGENT_INTERACTION_MODE_TOOL_NAMES[interactionMode]
+    )
+    if (interactionMode === 'write') {
+      for (const group of activeGroups) {
+        for (const name of WRITING_TOOL_GROUP_TOOL_NAMES[group]) names.add(name)
+      }
     }
-    const names = new Set<AgentToolName>(WRITING_CORE_TOOL_NAMES)
-    for (const group of activeGroups) {
-      for (const name of WRITING_TOOL_GROUP_TOOL_NAMES[group]) names.add(name)
-    }
-    return AGENT_MODEL_VISIBLE_TOOL_SPECS.filter((tool) => names.has(tool.name))
+    const tools = AGENT_MODEL_VISIBLE_TOOL_SPECS.filter((tool) => names.has(tool.name))
+    return manuscriptFormat === 'v1'
+      ? tools
+      : tools.map((tool) => ({ ...tool, ...V2_TOOL_OVERRIDES[tool.name] }))
   }
   return AGENT_MODEL_VISIBLE_TOOL_SPECS.filter((tool) =>
     NOTEBOOK_KNOWLEDGE_TOOL_NAMES.has(tool.name)

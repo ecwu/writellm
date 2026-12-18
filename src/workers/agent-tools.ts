@@ -15,6 +15,7 @@ import type {
   AgentToolProfile,
   WritingToolGroup
 } from '../shared/contracts/agent'
+import type { ManuscriptFormat } from '../shared/contracts/projects'
 
 interface PendingToolRequest {
   readonly toolName: AgentToolName
@@ -40,7 +41,8 @@ export class AgentToolBridge {
     },
     private readonly modelRequestIdForToolCall: (toolCallId: string) => string,
     private readonly toolProfile: AgentToolProfile = 'writing',
-    private readonly interactionMode: AgentInteractionMode = 'write'
+    private readonly interactionMode: AgentInteractionMode = 'write',
+    private readonly manuscriptFormat: ManuscriptFormat = 'v1'
   ) {
     port.on('message', this.#onMessage)
     port.once('close', this.#onClose)
@@ -48,13 +50,16 @@ export class AgentToolBridge {
   }
 
   tools(activeGroups: readonly WritingToolGroup[] = []): AgentTool[] {
-    return agentModelVisibleToolSpecs(this.toolProfile, activeGroups, this.interactionMode).map(
-      (tool) => ({
-        ...tool,
-        ...(tool.name === 'read_section' ? { prepareArguments: prepareReadSectionArguments } : {}),
-        execute: (toolCallId, args, signal) => this.#execute(tool.name, toolCallId, args, signal)
-      })
-    ) as AgentTool[]
+    return agentModelVisibleToolSpecs(
+      this.toolProfile,
+      activeGroups,
+      this.interactionMode,
+      this.manuscriptFormat
+    ).map((tool) => ({
+      ...tool,
+      ...(tool.name === 'read_section' ? { prepareArguments: prepareReadSectionArguments } : {}),
+      execute: (toolCallId, args, signal) => this.#execute(tool.name, toolCallId, args, signal)
+    })) as AgentTool[]
   }
 
   close(): void {

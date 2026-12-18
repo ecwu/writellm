@@ -139,13 +139,15 @@ export async function createManuscriptExport(options: {
       const pathsByLogicalUrl = new Map(
         assets.map((asset) => [asset.logicalUrl, asset.relativePath] as const)
       )
-      const converted = (
-        options.kind === 'pandoc' ? manuscriptToPandocMarkdown : manuscriptToMarkdown
-      )(assembly, (logicalUrl) => {
+      const assetPath = (logicalUrl: string): string => {
         const path = pathsByLogicalUrl.get(logicalUrl)
         if (path === undefined) throw new Error('Markdown references an uncaptured asset')
         return path
-      })
+      }
+      const converted =
+        options.kind === 'pandoc'
+          ? manuscriptToPandocMarkdown(assembly, assetPath)
+          : manuscriptToMarkdown(assembly, assetPath, options.publicationOptions)
       lossReport = manuscriptMarkdownLossReportSchema.parse(converted.lossReport)
       content = await publishContent(
         stage,

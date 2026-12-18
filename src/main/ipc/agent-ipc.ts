@@ -1,4 +1,5 @@
 import { reportIpcFailure } from '../observability/ipc-context'
+import { withV2Passage } from '../editor-v2/passage'
 import { ipcMain, type IpcMain } from 'electron'
 import type { Logger } from 'pino'
 import type { AgentUserMessagePayload } from '../../shared/contracts/agent'
@@ -332,7 +333,7 @@ export function registerAgentIpc(options: {
         } else {
           if (input.approvedProposalId === undefined) {
             if (input.prompt === undefined) throw new Error('Agent prompt is required')
-            prompt = input.prompt
+            prompt = withV2Passage(context, input.prompt, input.passage)
           } else {
             prompt = ''
           }
@@ -436,14 +437,22 @@ export function registerAgentIpc(options: {
   handle(
     agentIpcEndpoints.steerRun,
     (input, context) => {
-      return context.agentSessions.steer(input.agentRunId, input.content, input.attachmentIds)
+      return context.agentSessions.steer(
+        input.agentRunId,
+        withV2Passage(context, input.content, input.passage),
+        input.attachmentIds
+      )
     },
     { around: lifecycle('agent.run.steer') }
   )
   handle(
     agentIpcEndpoints.followUpRun,
     (input, context) => {
-      return context.agentSessions.followUp(input.agentRunId, input.content, input.attachmentIds)
+      return context.agentSessions.followUp(
+        input.agentRunId,
+        withV2Passage(context, input.content, input.passage),
+        input.attachmentIds
+      )
     },
     { around: lifecycle('agent.run.follow_up') }
   )

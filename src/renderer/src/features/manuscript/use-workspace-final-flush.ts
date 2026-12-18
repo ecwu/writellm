@@ -7,9 +7,11 @@ import type {
 import { useDesktopSubscription } from '@/hooks/use-desktop-subscription'
 import { reportRendererOperationError } from '../../diagnostics'
 import type { SectionEditorHandle } from './section-editor'
+import { flushV2Draft } from '../editor-v2/flush'
 
 export function useWorkspaceFinalFlush(options: {
   projectSessionId: string
+  v2: boolean
   workspaceKey: QueryKey
   editorRef: RefObject<SectionEditorHandle | null>
   activeSectionIdRef: RefObject<string | null>
@@ -23,7 +25,17 @@ export function useWorkspaceFinalFlush(options: {
   const session = { projectSessionId: options.projectSessionId }
 
   const flush = async (request: EditorFlushRequest): Promise<void> => {
+    if (request.projectSessionId !== options.projectSessionId) return
     await options.saveLayout(request.closingToken)
+    if (options.v2) {
+      await flushV2Draft(request.closingToken)
+      const { sectionId, sectionRevisionId } = request
+      if (sectionId === undefined || sectionRevisionId === undefined) {
+        throw new Error('Manuscript flush is missing its active revision')
+      }
+      await window.desktop.editor.acknowledgeFlush({ ...request, sectionId, sectionRevisionId })
+      return
+    }
     const mutation = request.purpose === 'mutation'
     if (mutation && !(await saveMetadataRef.current())) {
       throw new Error('Section metadata flush failed')

@@ -10,6 +10,7 @@ import {
   mutationProposalActionResultSchema,
   mutationProposalToolResultSchema,
   mutationProposalOutcomeSchema,
+  modelSubmitV2SectionChangeArgsSchema,
   outlinePatchSchema,
   persistedMutationProposalPayloadSchema,
   rejectMutationProposalInputSchema,
@@ -27,7 +28,8 @@ import {
   type ApproveMutationProposalResult,
   type MutationProposalChanged,
   type OutlinePatch,
-  type SectionPatch
+  type SectionPatch,
+  type V2SectionMutation
 } from '../../shared/contracts/agent-mutations'
 import {
   agentToolResultPayloadSchema,
@@ -47,8 +49,21 @@ import type {
 import type { ProjectDatabase } from '../project/project-database'
 import { decodeStoredSectionContent, extractSectionAgentText } from '../manuscript/content'
 import { assetUrl, type ManuscriptAssetService } from '../manuscript/asset-service'
+import { escapeLatex } from '../manuscript/latex-publication'
 import { updateCommentAnchors } from '../manuscript/comment-anchor-mapping'
-import { SectionRepository } from '../manuscript/section-repository'
+import { manuscriptFormat, SectionRepository } from '../manuscript/section-repository'
+import { decodeTexSectionContent, joinTexFragments } from '../manuscript/tex-section-content'
+import { commitV2Section, readDraft, readV2Section } from '../editor-v2/revisions'
+import { assertV2Reviewed, lastV2Diagnostic } from '../editor-v2/review'
+import { V2TexError } from '../editor-v2/tex-grammar'
+import type { V2Section } from '../editor-v2/types'
+import {
+  applyV2Operations,
+  assertV2ImageTarget,
+  assertV2Dependencies,
+  prepareV2Mutation,
+  refreshV2Operations
+} from './v2-fragment-mutations'
 import type { ModelExecutionService } from '../providers/model-execution-service'
 import type { EditorPersistenceService } from '../manuscript/editor-persistence-service'
 import type { ManuscriptService } from '../manuscript/manuscript-service'
@@ -98,6 +113,7 @@ import { MutationProposalError, type ProposalToolExecutionContext } from './muta
 
 const MAX_PROPOSAL_PAYLOAD_BYTES = 1_048_576
 const MAX_IMAGE_BLOCK_NAME_CHARACTERS = 500
+type SectionProposal = Extract<PersistedMutationProposalPayload, { kind: 'section_patch' }>
 
 function outcomeFromApproval(
   originalProposalId: string,
@@ -128,6 +144,7 @@ interface ApplyTransactionResult {
   proposal: MutationProposalRecord
   materializeRevisionIds: string[]
   removeMaterializationSectionIds: string[]
+  v2Section?: V2Section
   sectionChanged: {
     sectionId: string
     sectionRevisionId: string
@@ -176,6 +193,17 @@ export class MutationProposalService {
     this.#now = options.now ?? (() => new Date())
     this.#createId = options.createId ?? randomUUID
     this.#recoverInterruptedImageGenerations()
+  }
+
+  requiresV2Review(kind: MutationProposalRecord['kind']): boolean {
+    return (
+      kind !== 'brief_update' &&
+      this.options.database.read((database) => manuscriptFormat(database) === 'v2')
+    )
+  }
+
+  lastV2Diagnostic(): ReturnType<typeof lastV2Diagnostic> {
+    return this.options.database.read(lastV2Diagnostic)
   }
 
   cancelImageGeneration(agentSessionId: string, proposalId: string): boolean {
@@ -341,15 +369,32 @@ export class MutationProposalService {
       const proposalId = this.#createId()
       const result = this.options.database.immediate((database) => {
         const call = requireToolCall(database, context)
+        const v2 =
+          toolName === 'submit_section_change' && manuscriptFormat(database) === 'v2'
+            ? modelSubmitV2SectionChangeArgsSchema.safeParse(rawArgs)
+            : undefined
+        if (v2?.success === false) {
+          throw new AgentToolDomainError(
+            'invalid_arguments',
+            'Use format v2 with the exact base revision and LaTeX fragment operations',
+            false,
+            { cause: v2.error }
+          )
+        }
         const citedSources = resolveCitedSources(
           database,
           context,
-          proposalCitationIds(toolName, rawArgs),
+          v2?.data.citationIds ?? proposalCitationIds(toolName, rawArgs),
           call.sequence
         )
-        const prepared = this.#prepareProposal(database, toolName, rawArgs, citedSources)
-        assertCitationKeyProvenance(prepared.mutation, citedSources)
-        validateMutationAssetReferences(database, prepared.mutation)
+        const prepared =
+          v2?.data === undefined
+            ? this.#prepareProposal(database, toolName, rawArgs, citedSources)
+            : this.#prepareV2Section(database, v2.data, context, call.sequence, citedSources)
+        if (v2 === undefined) {
+          assertCitationKeyProvenance(prepared.mutation, citedSources)
+          validateMutationAssetReferences(database, prepared.mutation)
+        }
         const payload = persistedMutationProposalPayloadSchema.parse({
           schemaVersion: 1,
           kind: prepared.kind,
@@ -372,6 +417,10 @@ export class MutationProposalService {
         }
         const writingTask =
           this.options.writingTasks?.activeCorrelation(context.agentSessionId, database) ?? null
+        const revisionOf =
+          prepared.kind === 'section_patch' && 'v2' in prepared.mutation
+            ? v2RevisionOrigin(database, context, prepared.mutation.sectionId)
+            : null
         const now = this.#now().toISOString()
         database
           .prepare(
@@ -380,10 +429,10 @@ export class MutationProposalService {
                agent_tool_call_id, kind, payload_json, base_revision_id,
                base_brief_version, base_outline_version, status, decision_at,
                applied_revision_id, applied_brief_version, applied_outline_version,
-               undo_revision_id, rejected_reason, writing_task_id, writing_task_step_id,
+               undo_revision_id, replaces_proposal_id, rejected_reason, writing_task_id, writing_task_step_id,
                created_at, updated_at
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL,
-                       NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?)`
+                       NULL, NULL, NULL, NULL, ?, NULL, ?, ?, ?, ?)`
           )
           .run(
             proposalId,
@@ -396,6 +445,7 @@ export class MutationProposalService {
             prepared.kind === 'section_patch' ? prepared.mutation.baseRevisionId : null,
             prepared.kind === 'brief_update' ? prepared.mutation.baseBriefVersion : null,
             prepared.kind === 'outline_patch' ? prepared.mutation.baseOutlineVersion : null,
+            revisionOf,
             writingTask?.taskId ?? null,
             writingTask?.stepId ?? null,
             now,
@@ -499,20 +549,36 @@ export class MutationProposalService {
     )
     if (entry === undefined) throw new AgentToolDomainError('not_found', 'Section does not exist')
     const baseRevisionId = entry.section.currentRevisionId
+    const v2 = snapshot.v2Sections !== undefined
     const document = snapshot.sectionContents.get(baseRevisionId)
-    if (document === undefined) {
+    if (!v2 && (document === undefined || args.baseRevisionId !== undefined)) {
       throw new AgentToolDomainError('conflict', 'Mutation source snapshot expired')
     }
-    if (args.iteration === undefined && args.anchor !== null) {
+    if (v2 && (args.iteration !== undefined || args.baseRevisionId !== baseRevisionId)) {
+      throw new AgentToolDomainError(
+        'invalid_arguments',
+        'Read the current LaTeX section and specify its exact revision for image insertion'
+      )
+    }
+    if (document !== undefined && args.iteration === undefined && args.anchor !== null) {
       verifyBlockPrecondition(document, args.anchor)
     }
     const proposalId = this.#createId()
     const result = this.options.database.immediate((database) => {
-      requireToolCall(database, context)
+      const call = requireToolCall(database, context)
       const section = requireSection(database, args.sectionId)
       if (section.current_revision_id !== baseRevisionId) throw staleBase('section')
+      if (v2 !== (manuscriptFormat(database) === 'v2')) throw staleBase('section')
+      if (v2)
+        assertV2ImageTarget(
+          database,
+          context,
+          readV2Section(database, args.sectionId),
+          args.anchor,
+          call.sequence
+        )
       const iteration =
-        args.iteration === undefined
+        args.iteration === undefined || document === undefined
           ? null
           : resolveImageIteration(database, document, args.iteration, args.prompt)
       const effectivePrompt =
@@ -521,7 +587,7 @@ export class MutationProposalService {
           : composeImageIterationPrompt(
               iteration.parentPrompt,
               args.prompt,
-              extractSectionAgentText(document)
+              extractSectionAgentText(document ?? [])
             )
       const preview = createPreview({
         summary:
@@ -542,6 +608,7 @@ export class MutationProposalService {
           schemaVersion: 1,
           sectionId: args.sectionId,
           baseRevisionId,
+          ...(v2 ? { v2: true } : {}),
           anchor: args.anchor,
           placement: args.placement,
           prompt: effectivePrompt,
@@ -620,6 +687,12 @@ export class MutationProposalService {
       const row = requireProposal(database, agentSessionId, proposalId)
       return persistedMutationProposalPayloadSchema.parse(JSON.parse(row.payload_json))
     })
+    if (payload.kind === 'section_patch' && 'v2' in payload.mutation) {
+      throw new MutationProposalError(
+        'invalid_proposal',
+        'Review the rendered proposal in the manuscript before accepting'
+      )
+    }
     const result =
       payload.kind === 'generated_image_insert'
         ? await this.#approveGeneratedImage(agentSessionId, proposalId)
@@ -628,16 +701,29 @@ export class MutationProposalService {
             proposalId,
             payload.preview.affectedSectionIds
           )
-    const effectiveProposal = result.proposal
-    this.options.publishChanged?.({
-      projectSessionId,
-      agentSessionId,
-      proposalId: effectiveProposal.proposalId,
-      kind: effectiveProposal.kind,
-      status: effectiveProposal.status,
-      sectionChanged: result.sectionChanged
-    })
+    this.#publishApproval(agentSessionId, result)
     return result
+  }
+
+  async approveV2(
+    agentSessionId: string,
+    proposalId: string
+  ): Promise<ApproveMutationProposalResult> {
+    const result = await this.#approveDecision(agentSessionId, proposalId, [], false)
+    this.#publishApproval(agentSessionId, result)
+    return result
+  }
+
+  #publishApproval(agentSessionId: string, result: ApproveMutationProposalResult): void {
+    const { proposal, sectionChanged } = result
+    this.options.publishChanged?.({
+      projectSessionId: this.options.projectSessionId,
+      agentSessionId,
+      proposalId: proposal.proposalId,
+      kind: proposal.kind,
+      status: proposal.status,
+      sectionChanged
+    })
   }
 
   reject(rawInput: unknown) {
@@ -703,6 +789,18 @@ export class MutationProposalService {
     proposalId: string,
     refreshOnce: boolean
   ): Promise<MutationProposalOutcome> {
+    const proposal = this.list(agentSessionId).find(
+      (candidate) => candidate.proposalId === proposalId
+    )
+    if (proposal !== undefined && this.requiresV2Review(proposal.kind)) {
+      return mutationProposalOutcomeSchema.parse({
+        outcome: 'pending_review',
+        proposalId,
+        effectiveProposalId: proposalId,
+        kind: proposal.kind,
+        message: 'Review this proposal before accepting it.'
+      })
+    }
     let effectiveProposalId = proposalId
     const result = await this.approve({
       projectSessionId: this.options.projectSessionId,
@@ -766,6 +864,50 @@ export class MutationProposalService {
   #assertProjectSession(projectSessionId: string): void {
     if (projectSessionId !== this.options.projectSessionId) {
       throw new MutationProposalError('proposal_not_found', 'Project session is not active')
+    }
+  }
+
+  #prepareV2Section(
+    database: Database.Database,
+    args: ReturnType<typeof modelSubmitV2SectionChangeArgsSchema.parse>,
+    context: ProposalToolExecutionContext,
+    sequence: number,
+    citedSources: MutationCitedSource[]
+  ): { kind: 'section_patch'; mutation: V2SectionMutation; preview: MutationPreview } {
+    const base = readV2Section(database, args.sectionId)
+    if (base.revisionId !== args.baseRevisionId) throw staleBase('section')
+    const { mutation, fragments } = prepareV2Mutation(
+      database,
+      args,
+      base,
+      context,
+      sequence,
+      this.#createId
+    )
+    try {
+      assertV2Dependencies(database, base.fragments, fragments, citedSources)
+    } catch (err) {
+      if (!(err instanceof AgentToolDomainError && err.cause instanceof V2TexError)) throw err
+      this.options.log.warn(
+        {
+          event: 'agent.v2_proposal.syntax_invalid',
+          err,
+          agentRunId: context.agentRunId,
+          sectionId: base.sectionId
+        },
+        'LaTeX candidate needs syntax repair before it can be accepted'
+      )
+    }
+    return {
+      kind: 'section_patch',
+      mutation,
+      preview: createPreview({
+        summary: `Apply ${args.operations.length} LaTeX fragment change${args.operations.length === 1 ? '' : 's'}`,
+        affectedSectionIds: [base.sectionId],
+        beforeText: joinTexFragments(base.fragments),
+        afterText: joinTexFragments(fragments),
+        citedSources
+      })
     }
   }
 
@@ -916,15 +1058,31 @@ export class MutationProposalService {
         }
       }
       if (section.current_revision_id !== payload.mutation.baseRevisionId) {
+        if (payload.mutation.v2) {
+          return {
+            decision: this.#recordRefreshConflict(
+              database,
+              row,
+              'target_changed',
+              'Read the current LaTeX section before generating an image for it'
+            )
+          }
+        }
         return { decision: this.#refreshGeneratedImageProposal(database, row, payload, section) }
       }
-      const revision = requireRevision(database, payload.mutation.baseRevisionId)
-      const document = decodeStoredSectionContent(
-        revision.content_json,
-        revision.content_schema_version,
-        revision.section_id
-      )
-      if (payload.mutation.anchor !== null) {
+      if ((manuscriptFormat(database) === 'v2') !== (payload.mutation.v2 === true)) {
+        throw new MutationProposalError(
+          'invalid_proposal',
+          'The image proposal uses a different manuscript format'
+        )
+      }
+      if (payload.mutation.v2 !== true && payload.mutation.anchor !== null) {
+        const revision = requireRevision(database, payload.mutation.baseRevisionId)
+        const document = decodeStoredSectionContent(
+          revision.content_json,
+          revision.content_schema_version,
+          revision.section_id
+        )
         verifyBlockPrecondition(document, payload.mutation.anchor)
       }
       if (payload.mutation.assetId !== null) {
@@ -1108,6 +1266,8 @@ export class MutationProposalService {
     }
 
     try {
+      if (payload.mutation.v2)
+        return this.#publishV2ImageCandidate(agentSessionId, proposalId, payload)
       if (payload.mutation.iteration !== null) {
         return await this.#publishImageIterationCandidate(agentSessionId, proposalId, payload)
       }
@@ -1192,6 +1352,95 @@ export class MutationProposalService {
       )
       throw err
     }
+  }
+
+  #publishV2ImageCandidate(
+    agentSessionId: string,
+    proposalId: string,
+    payload: Extract<PersistedMutationProposalPayload, { kind: 'generated_image_insert' }>
+  ): ApproveMutationProposalResult {
+    const result = this.options.database.immediate((database) => {
+      const row = requireProposal(database, agentSessionId, proposalId)
+      const { sectionId, baseRevisionId, assetId, caption, altText, anchor, placement } =
+        payload.mutation
+      if (row.status !== 'generating' || assetId === null) {
+        throw new MutationProposalError(
+          'proposal_not_pending',
+          'Image generation is no longer active'
+        )
+      }
+      const section = database
+        .prepare('SELECT * FROM sections WHERE section_id = ?')
+        .get(sectionId) as SectionTable | undefined
+      if (section === undefined || section.deleted_at !== null) {
+        return this.#recordRefreshConflict(
+          database,
+          row,
+          'target_missing',
+          'The image target is no longer available'
+        )
+      }
+      const base = requireRevision(database, baseRevisionId)
+      const before = decodeTexSectionContent(base.content_json, base.content_hash)
+      const current = readV2Section(database, sectionId)
+      const escapeFigureText = (text: string) =>
+        escapeLatex(text.replace(/[\p{Cc}\uFEFF\uD800-\uDFFF]/gu, ' '))
+      const source = `\n\n\\writellmfigure{${assetId}}{${escapeFigureText(caption)}}{${escapeFigureText(altText)}}{0.8}\n\n`
+      const operations: V2SectionMutation['v2']['operations'] = [
+        {
+          type: 'insertFragment',
+          fragmentId: this.#createId(),
+          anchor:
+            anchor === null
+              ? null
+              : { fragmentId: anchor.blockId, expectedHash: anchor.expectedBlockHash },
+          placement: anchor === null ? 'start' : placement === 'before' ? 'before' : 'after',
+          source
+        }
+      ]
+      const refreshed =
+        current.revisionId === baseRevisionId
+          ? operations
+          : refreshV2Operations(before, current.fragments, operations)
+      if (refreshed === null || refreshed.length === 0) {
+        return this.#recordRefreshConflict(
+          database,
+          row,
+          'target_changed',
+          'The image target changed while the image was generated'
+        )
+      }
+      const fragments = applyV2Operations(current.fragments, refreshed)
+      assertV2Dependencies(database, current.fragments, fragments, [])
+      return this.#replaceSectionProposal(
+        database,
+        row,
+        {
+          schemaVersion: 1,
+          kind: 'section_patch',
+          mutation: {
+            schemaVersion: 1,
+            sectionId,
+            baseRevisionId: current.revisionId,
+            operations: [],
+            citationIds: [],
+            v2: { operations: refreshed }
+          },
+          preview: createPreview({
+            summary: 'Insert the generated image',
+            affectedSectionIds: [sectionId],
+            beforeText: joinTexFragments(current.fragments),
+            afterText: joinTexFragments(fragments),
+            citedSources: []
+          }),
+          provenance: payload.provenance
+        },
+        'Review the generated image in the manuscript before inserting it'
+      )
+    })
+    if (result.outcome === 'applied')
+      throw new Error('Image generation cannot commit a LaTeX revision')
+    return approveMutationProposalResultSchema.parse({ ...result, sectionChanged: null })
   }
 
   async #publishImageIterationCandidate(
@@ -1594,6 +1843,21 @@ export class MutationProposalService {
     decision: 'apply' | 'undo',
     startedAt: number
   ) {
+    if (transactionResult.v2Section !== undefined) {
+      try {
+        await this.options.editorPersistence.materializeV2(transactionResult.v2Section)
+      } catch (err) {
+        this.options.log.error(
+          {
+            event: 'agent.mutation.materialization_failed',
+            err,
+            proposalId,
+            sectionRevisionId: transactionResult.v2Section.revisionId
+          },
+          'Applied LaTeX revision is authoritative but materialization is pending repair'
+        )
+      }
+    }
     for (const revisionId of transactionResult.materializeRevisionIds) {
       try {
         await this.options.editorPersistence.materialize(
@@ -1652,7 +1916,8 @@ export class MutationProposalService {
   async #approveDecision(
     agentSessionId: string,
     proposalId: string,
-    affectedSectionIds: readonly string[]
+    affectedSectionIds: readonly string[],
+    recordFailure = true
   ) {
     if (affectedSectionIds.length > 0) {
       try {
@@ -1677,7 +1942,7 @@ export class MutationProposalService {
       )
     } catch (err) {
       this.#logDecisionFailure('agent.mutation.apply_failed', err, proposalId, startedAt)
-      if (isDeterministicApplyFailure(err)) {
+      if (recordFailure && isDeterministicApplyFailure(err)) {
         this.#recordApplyFailure(agentSessionId, proposalId, err)
       }
       throw err
@@ -1784,6 +2049,7 @@ export class MutationProposalService {
         transaction: this.#applyProposal(database, agentSessionId, proposalId)
       }
     }
+    if ('v2' in payload.mutation) return this.#refreshV2Section(database, row, payload, section)
     return this.#refreshSectionProposal(database, row, payload, section)
   }
 
@@ -1796,6 +2062,7 @@ export class MutationProposalService {
     >,
     section: SectionTable
   ): ApprovalTransactionResult {
+    if ('v2' in payload.mutation) throw new Error('Expected a block proposal')
     const base = database
       .prepare('SELECT * FROM section_revisions WHERE section_revision_id = ?')
       .get(payload.mutation.baseRevisionId) as SectionRevisionTable | undefined
@@ -1868,8 +2135,6 @@ export class MutationProposalService {
       return { outcome: 'already_satisfied', proposal }
     }
 
-    const replacementId = this.#createId()
-    const now = this.#now().toISOString()
     const replacementPayload = persistedMutationProposalPayloadSchema.parse({
       ...payload,
       mutation: analysis.mutation,
@@ -1881,6 +2146,148 @@ export class MutationProposalService {
         citedSources: payload.preview.citedSources
       })
     })
+    if (replacementPayload.kind !== 'section_patch') throw new Error('Expected a section proposal')
+    return this.#replaceSectionProposal(database, row, replacementPayload)
+  }
+
+  refreshV2(agentSessionId: string, proposalId: string): MutationProposalRecord {
+    const result = this.options.database.immediate((database) => {
+      const row = requireProposal(database, agentSessionId, proposalId)
+      const proposal = proposalFromRow(row)
+      const payload = proposal.payload
+      if (
+        row.status !== 'pending' ||
+        payload.kind !== 'section_patch' ||
+        !('v2' in payload.mutation)
+      ) {
+        return { proposal, changed: false }
+      }
+      const section = database
+        .prepare('SELECT * FROM sections WHERE section_id = ?')
+        .get(payload.mutation.sectionId) as SectionTable | undefined
+      if (
+        section !== undefined &&
+        section.deleted_at === null &&
+        section.current_revision_id === payload.mutation.baseRevisionId
+      )
+        return { proposal, changed: false }
+      const refresh =
+        section === undefined || section.deleted_at !== null
+          ? this.#recordRefreshConflict(
+              database,
+              row,
+              'target_missing',
+              'The proposal target is no longer available'
+            )
+          : this.#refreshV2Section(database, row, payload, section)
+      if (refresh.outcome === 'applied')
+        throw new Error('Refreshing a proposal must never commit a revision')
+      return { proposal: refresh.proposal, changed: true }
+    })
+    if (result.changed) {
+      const { proposal } = result
+      this.options.log.info(
+        {
+          event: 'agent.v2_proposal.refreshed',
+          proposalId,
+          effectiveProposalId: proposal.proposalId,
+          status: proposal.status
+        },
+        'Stale LaTeX proposal updated'
+      )
+      this.options.publishChanged?.({
+        projectSessionId: this.options.projectSessionId,
+        agentSessionId,
+        proposalId: proposal.proposalId,
+        kind: proposal.kind,
+        status: proposal.status,
+        sectionChanged: null
+      })
+    }
+    return result.proposal
+  }
+
+  #refreshV2Section(
+    database: Database.Database,
+    row: MutationProposalTable,
+    payload: SectionProposal,
+    section: SectionTable
+  ): ApprovalTransactionResult {
+    const mutation = payload.mutation
+    if (!('v2' in mutation)) throw new Error('Expected a LaTeX proposal')
+    const base = requireRevision(database, mutation.baseRevisionId)
+    if (
+      base.section_id !== section.section_id ||
+      Number(base.content_body_retained) !== 1 ||
+      base.content_schema_version !== 6
+    ) {
+      return this.#recordRefreshConflict(
+        database,
+        row,
+        'base_unavailable',
+        'The original LaTeX revision is unavailable'
+      )
+    }
+    const current = readV2Section(database, section.section_id)
+    const before = decodeTexSectionContent(base.content_json, base.content_hash)
+    const operations = refreshV2Operations(before, current.fragments, mutation.v2.operations)
+    if (operations === null) {
+      return this.#recordRefreshConflict(
+        database,
+        row,
+        'target_changed',
+        'Read the current LaTeX before proposing changes to this section again'
+      )
+    }
+    const fragments = applyV2Operations(current.fragments, operations)
+    if (joinTexFragments(current.fragments) === joinTexFragments(fragments)) {
+      return {
+        outcome: 'already_satisfied',
+        proposal: updateTerminalProposal(
+          database,
+          row.mutation_proposal_id,
+          'satisfied',
+          'The current LaTeX already includes this change',
+          this.#now().toISOString()
+        )
+      }
+    }
+    try {
+      assertV2Dependencies(database, current.fragments, fragments, payload.provenance.citedSources)
+    } catch (err) {
+      this.options.log.warn(
+        { event: 'agent.v2_proposal.refresh_invalid', err, proposalId: row.mutation_proposal_id },
+        'Refreshed LaTeX could not be validated'
+      )
+      if (!(err instanceof AgentToolDomainError)) throw err
+      return this.#recordRefreshConflict(
+        database,
+        row,
+        'invalid_result',
+        'The refreshed proposal has invalid LaTeX or unavailable resources'
+      )
+    }
+    return this.#replaceSectionProposal(database, row, {
+      ...payload,
+      mutation: { ...mutation, baseRevisionId: current.revisionId, v2: { operations } },
+      preview: createPreview({
+        summary: payload.preview.summary,
+        affectedSectionIds: [current.sectionId],
+        beforeText: joinTexFragments(current.fragments),
+        afterText: joinTexFragments(fragments),
+        citedSources: payload.provenance.citedSources
+      })
+    })
+  }
+
+  #replaceSectionProposal(
+    database: Database.Database,
+    row: MutationProposalTable,
+    replacementPayload: SectionProposal,
+    reason = 'A refreshed proposal replaces this outdated proposal'
+  ): ApprovalTransactionResult {
+    const replacementId = this.#createId()
+    const now = this.#now().toISOString()
     const payloadJson = JSON.stringify(replacementPayload)
     if (Buffer.byteLength(payloadJson) > MAX_PROPOSAL_PAYLOAD_BYTES) {
       return this.#recordRefreshConflict(
@@ -1910,18 +2317,26 @@ export class MutationProposalService {
         row.tool_call_event_id,
         row.agent_tool_call_id,
         payloadJson,
-        current.section_revision_id,
+        replacementPayload.mutation.baseRevisionId,
         row.mutation_proposal_id,
         row.writing_task_id,
         row.writing_task_step_id,
         now,
         now
       )
+    if ('v2' in replacementPayload.mutation) {
+      database
+        .prepare(
+          `INSERT INTO manuscript_comment_changes (thread_id, proposal_id)
+         SELECT thread_id, ? FROM manuscript_comment_changes WHERE proposal_id = ?`
+        )
+        .run(replacementId, row.mutation_proposal_id)
+    }
     const previousProposal = updateTerminalProposal(
       database,
       row.mutation_proposal_id,
       'superseded',
-      'A refreshed proposal replaces this outdated proposal',
+      reason,
       now
     )
     const replacement = proposalFromRow(
@@ -1956,6 +2371,7 @@ export class MutationProposalService {
     >
   ): { base: SectionRevisionTable; patch: SectionPatch } {
     if (payload.kind === 'section_patch') {
+      if ('v2' in payload.mutation) throw new Error('Expected a block proposal')
       return {
         base: requireCurrentSectionBase(database, payload.mutation),
         patch: payload.mutation
@@ -2018,6 +2434,7 @@ export class MutationProposalService {
     }
     const payload = persistedMutationProposalPayloadSchema.parse(JSON.parse(row.payload_json))
     const now = this.#now().toISOString()
+    let v2Section: V2Section | undefined
     let materializeRevisionIds: string[] = []
     let removeMaterializationSectionIds: string[] = []
     let sectionChanged: ApplyTransactionResult['sectionChanged'] = null
@@ -2064,6 +2481,19 @@ export class MutationProposalService {
         break
       }
       case 'outline_patch': {
+        const v2 = manuscriptFormat(database) === 'v2'
+        if (
+          v2 &&
+          database
+            .prepare(
+              `SELECT 1 FROM sections
+           JOIN section_revisions ON section_revision_id = current_revision_id
+           WHERE deleted_at IS NULL AND content_json <> '[]' LIMIT 1`
+            )
+            .get() !== undefined
+        ) {
+          assertV2Reviewed(database, proposalId)
+        }
         const mutation = payload.mutation
         const manuscript = requirePrimaryManuscript(database, mutation.manuscriptId)
         if (manuscript.outline_version !== mutation.baseOutlineVersion) throw staleBase('outline')
@@ -2074,6 +2504,8 @@ export class MutationProposalService {
         const afterIds = new Set(simulation.nodes.map((section) => section.sectionId))
         const created = simulation.nodes.filter((section) => !beforeIds.has(section.sectionId))
         const deleted = beforeRows.filter((section) => !afterIds.has(section.section_id))
+        if (v2 && deleted.some((section) => readDraft(database, section.section_id)))
+          throw new Error('Submit or discard drafts before deleting their sections')
         const revisionIds = new Map(created.map((section) => [section.sectionId, this.#createId()]))
 
         SectionRepository.parkAllPositions(database, mutation.manuscriptId)
@@ -2123,14 +2555,14 @@ export class MutationProposalService {
             revisionNumber: 1,
             source: 'bootstrap',
             sourceClass: 'manual_checkpoint',
-            content: [],
+            ...(v2 ? { fragments: [] } : { content: [] }),
             priorRevisionId: null,
             agentRunId: null,
             agentToolCallId: null,
             agentProposalId: null,
             createdAt: now
           })
-          materializeRevisionIds.push(revisionId)
+          if (!v2) materializeRevisionIds.push(revisionId)
         }
         const outlineUpdate = database
           .prepare(
@@ -2148,6 +2580,41 @@ export class MutationProposalService {
       }
       case 'section_patch':
       case 'generated_image_insert': {
+        if (manuscriptFormat(database) === 'v2') {
+          if (payload.kind !== 'section_patch' || !('v2' in payload.mutation)) {
+            throw new Error('This proposal cannot write a LaTeX revision')
+          }
+          const mutation = payload.mutation
+          const current = readV2Section(database, mutation.sectionId)
+          if (current.revisionId !== mutation.baseRevisionId) throw staleBase('section')
+          if (readDraft(database, current.sectionId) !== null) {
+            throw new Error('Submit or discard the section draft before accepting the proposal')
+          }
+          assertV2Reviewed(database, proposalId)
+          const fragments = applyV2Operations(current.fragments, mutation.v2.operations)
+          assertV2Dependencies(
+            database,
+            current.fragments,
+            fragments,
+            payload.provenance.citedSources
+          )
+          v2Section = commitV2Section(database, { ...current, fragments }, 'agent', {
+            runId: row.agent_run_id,
+            toolCallId: row.agent_tool_call_id,
+            proposalId
+          })
+          updateAppliedProposal(database, proposalId, now, {
+            appliedRevisionId: v2Section.revisionId
+          })
+          if (v2Section.revisionId !== current.revisionId) {
+            sectionChanged = {
+              sectionId: current.sectionId,
+              sectionRevisionId: v2Section.revisionId,
+              reason: 'applied'
+            }
+          }
+          break
+        }
         const { base, patch } = this.#prepareSectionApplication(database, payload)
         const simulation = simulateSectionPatch(
           decodeStoredSectionContent(
@@ -2199,7 +2666,8 @@ export class MutationProposalService {
       proposal: proposalFromRow(applied),
       materializeRevisionIds,
       removeMaterializationSectionIds,
-      sectionChanged
+      sectionChanged,
+      ...(v2Section === undefined ? {} : { v2Section })
     }
   }
 
@@ -2209,6 +2677,12 @@ export class MutationProposalService {
     proposalId: string
   ): ApplyTransactionResult {
     const row = requireProposal(database, agentSessionId, proposalId)
+    if (manuscriptFormat(database) === 'v2') {
+      throw new MutationProposalError(
+        'proposal_not_undoable',
+        'Use manuscript Undo to restore the previous LaTeX revision'
+      )
+    }
     if (row.kind !== 'section_patch' && row.kind !== 'generated_image_insert') {
       throw new MutationProposalError(
         'proposal_not_undoable',
@@ -2398,6 +2872,31 @@ function requireCurrentSectionBase(
     throw new MutationProposalError('stale_base', 'Section base revision is unavailable')
   }
   return base
+}
+
+function v2RevisionOrigin(
+  database: Database.Database,
+  context: ProposalToolExecutionContext,
+  sectionId: string
+): string | null {
+  const row = database
+    .prepare(
+      `SELECT proposal.mutation_proposal_id
+     FROM agent_effective_events event
+     JOIN mutation_proposals proposal ON proposal.mutation_proposal_id =
+       json_extract(event.payload_json, '$.presentation.revisionOfProposalId')
+     WHERE event.agent_session_id = ? AND event.agent_run_id = ? AND event.type = 'user_message'
+       AND proposal.agent_session_id = event.agent_session_id AND proposal.status = 'rejected'
+       AND proposal.kind = 'section_patch' AND json_type(proposal.payload_json, '$.mutation.v2') = 'object'
+       AND json_extract(proposal.payload_json, '$.mutation.sectionId') = ?
+       AND NOT EXISTS (SELECT 1 FROM mutation_proposals successor
+                       WHERE successor.replaces_proposal_id = proposal.mutation_proposal_id)
+     ORDER BY event.sequence LIMIT 1`
+    )
+    .get(context.agentSessionId, context.agentRunId, sectionId) as
+    | { mutation_proposal_id: string }
+    | undefined
+  return row?.mutation_proposal_id ?? null
 }
 
 function assertCitationKeyProvenance(

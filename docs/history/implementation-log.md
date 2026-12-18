@@ -3455,3 +3455,45 @@ This work produced no migration, installer, commit, tag, or release.
 The user authorized the pending desktop rerun on December 13.
 The final source build passed the Zotero scenario on macOS arm64 in 6.9s with zero retries.
 After reopen, the sidebar showed the revised title and the import list excluded both existing references.
+
+## 2026-12-17 Editor V2 trial
+
+ADRs 097–099 govern the opt-in LaTeX manuscript, draft recovery, reviewed Agent changes,
+copy conversion and isolated PDF workflow. V1 remains the default. Changes are uncommitted.
+Windows x64 passed five static checks in 7.7s after line-ending and integration fixes,
+401 focused tests in 9.8s on rerun with two link cases excluded after Windows denied symlink creation,
+a production build in 6.7s and three Electron scenarios in 30.0s with zero retries.
+Successful compilation paths used an injected fixture in integration tests. A separate offline
+Linux container produced a bilingual PDF under WSL. Native Windows compilation, production
+Podman and packaged distribution remain unqualified.
+
+## 2026-12-18 Editor V2 adoption checks
+
+Corrected migration replay, scoped the review grant to the transaction, and added semantic
+change counts, explicit passage selection, IME handling, PDF.js inventory checks and compiler
+cleanup. Windows x64 passed five static stages in 5.7s, 193 tests in 4.7s after correcting
+a menu fixture, a build in 5.1s and three Electron scenarios in 30.0s without retries.
+Native IME and process termination used simulated events or calls. Compiler availability
+is unchanged. No commit was made.
+
+## 2026-12-18 Unified export, section copy, and reading surface
+
+Implemented [ADR 100](../adrs/100-unified-output-and-reading.md) on the Astra worktree (`t3/implement-editor-v2-adr097-099`, uncommitted):
+collapsed six flat export menu actions into one `Export…` (`Cmd/Ctrl+Shift+E`) dialog, retired
+the standalone `Preview` tab and global Publication Presets UI (preserving legacy layout and
+`app.sqlite` compatibility), added migration `0055-manuscript-layout` (`project_meta`), added
+one-click section/Brief/Outline copy across V1 and V2, added a non-authoritative V2 lightweight
+reading view (`ReadingView.tsx` with KaTeX, registered assets, passage selection, and per-section
+copy) plus continuous multi-page PDF scrolling, and upgraded V2 LaTeX export with readable
+filenames, ZIP/folder delivery, verified `references.bib`, submission `\cite{key}` mode, and
+single-file merging.
+
+Primary verification on Windows x64 passed five static checks (`check:fast`) in 5.5s (1,361 files),
+57 focused Electron Vitest files (234/234 tests, including migrations 0019–0055, BibTeX, source
+export, menu, workbench, unified export dialog, and V2 reading view) in 5.6s, and 4/4 real
+Windows Electron scenarios in `e2e/editor-v2.spec.ts` in 61.2s, all with zero retries. Astra L1
+also reported 69/69 migration/database tests, 287/287 focused tests, a 3.6s production build, and
+33/41 broader E2E scenarios (seven Windows host timeouts and one intercepted inline-math click; a
+Settings accessible-name regression caught during that run was fixed before the final build).
+Live TeX compilation, Overleaf import, POSIX exclusive folder rename without system Python,
+packaged execution, and macOS/Linux verification remain unverified. No commit or push was made.

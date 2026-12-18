@@ -11,6 +11,7 @@ import {
 } from '../../shared/contracts/projects'
 import type { RecentProjectsRepository } from '../app-db/repositories/recent-projects'
 import type { AppSettingsRepository } from '../app-db/repositories/app-settings'
+import { layoutToPublicationOptions } from '../../shared/contracts/manuscript-layout'
 import type { PublicationPresetRepository } from '../app-db/repositories/publication-presets'
 import type { ProjectTemplateRepository } from '../app-db/repositories/project-templates'
 import type { ProjectManager } from '../project/project-manager'
@@ -257,7 +258,7 @@ export function registerProjectIpc(options: RegisterProjectIpcOptions): () => vo
   })
 
   handle(projectIpcEndpoints.create, async (input) => {
-    const { name, templateId } = input
+    const { name, templateId, manuscriptFormat } = input
     assertClosedBeforeSelection()
     let template: Awaited<ReturnType<ProjectTemplateRepository['resolve']>> | undefined
     try {
@@ -275,7 +276,11 @@ export function registerProjectIpc(options: RegisterProjectIpcOptions): () => vo
     if (parentDirectory === null) return { project: null }
     try {
       const snapshot = projectLifecycleSnapshotSchema.parse(
-        await options.manager.create({ parentDirectory, name })
+        await options.manager.create({
+          parentDirectory,
+          name,
+          ...(manuscriptFormat === undefined ? {} : { manuscriptFormat })
+        })
       )
       const active = snapshot.activeProject
       const finalSnapshot =
@@ -623,8 +628,9 @@ export function registerProjectIpc(options: RegisterProjectIpcOptions): () => vo
       return { created: false as const, kind: parsed.kind }
     }
     try {
-      const publicationOptions =
-        parsed.kind === 'docx' || parsed.kind === 'latex' || parsed.kind === 'pdf'
+      const publicationOptions = parsed.layout
+        ? layoutToPublicationOptions(parsed.layout)
+        : parsed.kind === 'docx' || parsed.kind === 'latex' || parsed.kind === 'pdf'
           ? options.publicationPresets.resolve(parsed.presetId)
           : undefined
       const published = await options.manager.exportManuscript(

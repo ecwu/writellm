@@ -211,6 +211,7 @@ describe('typed IPC endpoint registration', () => {
  * checks it. Each exception here owns a different, documented authorization path.
  */
 const projectScopedWithoutSessionCheck: Record<string, string> = {
+  'editor:v2-flush': 'sender-bound one-shot token for draft flush during snapshot or close',
   'editor:final-flush-save': 'closing-token authorization while the project is closing',
   'editor:flush-ack': 'closing-token authorization while the project is closing',
   'editor:resolve-asset': 'returns a typed session-revoked result',

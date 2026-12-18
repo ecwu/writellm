@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { manuscriptFormatSchema, type ManuscriptFormat } from '../../shared/contracts/projects'
 import { PROJECT_MANIFEST_FILE } from './project-paths'
 import { writeAtomicFile } from '../storage/atomic-file'
 
@@ -13,7 +14,8 @@ const projectManifestShape = z
     format: z.literal(PROJECT_FORMAT),
     formatVersion: z.number().int().positive(),
     projectId: z.uuid(),
-    createdAt: z.iso.datetime()
+    createdAt: z.iso.datetime(),
+    manuscriptFormat: manuscriptFormatSchema.optional()
   })
   .strict()
 
@@ -32,12 +34,16 @@ export class ProjectManifestError extends Error {
 export function createProjectManifest(options?: {
   projectId?: string
   createdAt?: string
+  manuscriptFormat?: ManuscriptFormat
 }): ProjectManifest {
   return parseProjectManifest({
     format: PROJECT_FORMAT,
     formatVersion: SUPPORTED_PROJECT_FORMAT_VERSION,
     projectId: options?.projectId ?? randomUUID(),
-    createdAt: options?.createdAt ?? new Date().toISOString()
+    createdAt: options?.createdAt ?? new Date().toISOString(),
+    ...(options?.manuscriptFormat === undefined
+      ? {}
+      : { manuscriptFormat: options.manuscriptFormat })
   })
 }
 

@@ -13,7 +13,7 @@ export {
   type AgentCompactionCheckpointV4Payload
 } from './agent-compaction'
 import { modelExecutionMetadataSchema } from './model-runtime'
-import { projectSessionIdSchema } from './projects'
+import { manuscriptFormatSchema, projectSessionIdSchema } from './projects'
 import {
   agentThinkingLevelMapSchema,
   agentThinkingLevelSchema,
@@ -143,7 +143,8 @@ export const agentUserMessagePayloadSchema = z
         z
           .object({
             kind: z.literal('review_feedback'),
-            displayContent: z.string().trim().min(1).max(4_096)
+            displayContent: z.string().trim().min(1).max(4_096),
+            revisionOfProposalId: z.uuid().optional()
           })
           .strict(),
         z
@@ -258,6 +259,7 @@ export const agentRunStartSchema = z
     images: agentImagesSchema.optional(),
     modelLimits: agentModelLimitsSchema.default(legacyAgentModelLimits),
     toolProfile: agentToolProfileSchema.default('writing'),
+    manuscriptFormat: manuscriptFormatSchema.optional(),
     interactionMode: agentInteractionModeSchema.default('write'),
     activeToolGroups: activeWritingToolGroupsSchema.default([]),
     runtimeMessageBudgetTokens: z.number().int().positive().max(10_000_000).optional(),

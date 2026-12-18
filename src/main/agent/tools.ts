@@ -4,10 +4,12 @@ import type { AgentApprovalMode, AgentEditorContext } from '../../shared/contrac
 import {
   agentProposalToolNameSchema,
   generateImageArgsSchema,
+  generateV2ImageArgsSchema,
   normalizedGenerateImageArgsSchema,
   modelSubmitBriefChangeArgsSchema,
   modelSubmitOutlineChangeArgsSchema,
   modelSubmitSectionChangeArgsSchema,
+  modelSubmitV2SectionChangeArgsSchema,
   modelSubmitWritingRulesChangeWithReviewArgsSchema,
   type MutationProposalToolResult,
   type MutationProposalOutcome,
@@ -22,7 +24,7 @@ import {
   inspectChangeResultSchema,
   listCommentsArgsSchema,
   readCommentArgsSchema,
-  readSectionArgsSchema,
+  readSectionRequestArgsSchema,
   replyCommentArgsSchema,
   resolveCommentArgsSchema,
   type InspectChangeResult,
@@ -139,6 +141,7 @@ export class MainAgentTools implements AgentToolExecutor {
       .list(agentSessionId)
       .find((candidate) => candidate.proposalId === proposalId)
     if (proposal === undefined || mode === 'manual') return false
+    if (this.mutations.requiresV2Review(proposal.kind)) return false
     if (mode === 'section_auto') return proposal.payload.kind !== 'brief_update'
     return true
   }
@@ -301,8 +304,14 @@ export class MainAgentTools implements AgentToolExecutor {
           input.agentRunId,
           input.modelRequestId,
           section,
-          readSectionArgsSchema.parse(input.args)
+          readSectionRequestArgsSchema.parse(input.args)
         )
+      }
+      if (readName.data === 'read_section') {
+        const section = result as ReadSectionResult
+        if (section.v2?.view === 'diagnostics') {
+          section.v2.diagnostic = this.mutations.lastV2Diagnostic()
+        }
       }
       return result as AgentToolResultMap[TName]
     }
@@ -310,8 +319,25 @@ export class MainAgentTools implements AgentToolExecutor {
     if (input.snapshot === undefined) {
       throw new AgentToolDomainError('conflict', 'Mutation source snapshot expired')
     }
+    if (proposalName === 'submit_section_change' && input.snapshot.v2Sections !== undefined) {
+      const args = modelSubmitV2SectionChangeArgsSchema.parse(input.args)
+      const section = input.snapshot.v2Sections.get(args.baseRevisionId)
+      if (section?.sectionId !== args.sectionId) {
+        throw new AgentToolDomainError(
+          'conflict',
+          'Use the exact revision in the current writing snapshot'
+        )
+      }
+      const result = this.mutations.propose(proposalName, args, input)
+      this.comments?.linkProposedChange(input.agentRunId, args.sectionId, result.proposalId)
+      return result as AgentToolResultMap[TName]
+    }
     if (proposalName === 'generate_image') {
-      const requested = generateImageArgsSchema.parse(input.args)
+      const requested = (
+        input.snapshot.v2Sections === undefined
+          ? generateImageArgsSchema
+          : generateV2ImageArgsSchema
+      ).parse(input.args)
       const common = {
         sectionId: requested.sectionId,
         prompt: requested.prompt,
@@ -324,6 +350,9 @@ export class MainAgentTools implements AgentToolExecutor {
         requested.mode === 'insert'
           ? {
               ...common,
+              ...('baseRevisionId' in requested
+                ? { baseRevisionId: requested.baseRevisionId }
+                : {}),
               anchor: requested.anchor,
               placement: requested.placement
             }

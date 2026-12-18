@@ -1,3 +1,4 @@
+import { briefPreviewGroups, previewGroupsToText } from './metadata-preview'
 import { briefTextFields, type BriefFields } from './brief-fields'
 import type { ManuscriptBrief } from '../../../../shared/contracts/manuscript'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -16,6 +17,7 @@ import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
+import { useManuscriptCopy } from './copy-manuscript-text'
 
 function editableFields(brief: ManuscriptBrief): BriefFields {
   const {
@@ -44,6 +46,10 @@ export function ManuscriptBriefDialog(props: {
   const fieldsRef = useRef(fields)
   fieldsRef.current = fields
   const [externalConflict, setExternalConflict] = useState(false)
+  const { copy, copying } = useManuscriptCopy(
+    'manuscript.brief.copy',
+    props.brief.manuscriptBriefId
+  )
 
   useEffect(() => {
     const next = editableFields(props.brief)
@@ -141,6 +147,20 @@ export function ManuscriptBriefDialog(props: {
           </p>
         ) : null}
         <DialogFooter>
+          <Button
+            type='button'
+            variant='outline'
+            className='sm:mr-auto'
+            disabled={copying}
+            onClick={() =>
+              void copy(() => ({
+                text: previewGroupsToText(briefPreviewGroups({ ...props.brief, ...fields })),
+                success: 'Brief copied.'
+              }))
+            }
+          >
+            Copy brief
+          </Button>
           {props.error || externalConflict ? (
             <Button
               variant='outline'

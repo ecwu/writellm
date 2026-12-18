@@ -391,7 +391,7 @@ export function blockOperationDisplays(
       }
     ]
   }
-  if (proposal.payload.kind !== 'section_patch') return []
+  if (proposal.payload.kind !== 'section_patch' || 'v2' in proposal.payload.mutation) return []
   return proposal.payload.mutation.operations.map((operation) => {
     let label: string
     switch (operation.type) {
@@ -545,4 +545,7 @@ export function resolveSelectedModel(
   selection: AgentModelSelection | null
 ) {
   return findAgentModelSelection(catalog.presets, selection)
+}
+export function v2BodyMutation({ payload }: MutationProposalRecord) {
+  return payload.kind === 'section_patch' && 'v2' in payload.mutation ? payload.mutation : undefined
 }

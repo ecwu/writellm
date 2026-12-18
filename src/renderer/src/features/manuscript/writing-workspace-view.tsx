@@ -14,20 +14,10 @@ import type {
   ExpandedCitation,
   ReadableCitationResolutionResult
 } from '../../../../shared/contracts/search'
-import type { PublicationPreview } from '../../../../shared/contracts/publication'
 import type { CommentThreadSummary } from '../../../../shared/contracts/manuscript-comments'
-import { useState } from 'react'
-import {
-  AlertCircle,
-  CheckCircle2,
-  Download,
-  FileCheck2,
-  FileSearch,
-  FileText,
-  FolderOpen,
-  MoreHorizontal,
-  Upload
-} from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Manuscript } from '../editor-v2/Manuscript'
+import { AlertCircle, FileSearch, FileText, FolderOpen, MoreHorizontal, Upload } from 'lucide-react'
 import { AppSidebar } from '@/components/app-sidebar'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -50,7 +40,7 @@ import {
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
-import { AgentPanel } from '@/features/agent/agent-panel'
+import { AgentPanel, type ManuscriptAgentContext } from '@/features/agent/agent-panel'
 import {
   CitationCandidatePicker,
   ExpandedCitationPreview
@@ -60,6 +50,7 @@ import { ManuscriptBriefDialog } from './manuscript-brief-dialog'
 import { OutlineEditPanel } from './outline-edit-panel'
 import { ManuscriptImportDialog } from './manuscript-import-dialog'
 import { ManuscriptFindFeature } from './manuscript-find-feature'
+import { SectionCopy } from './section-copy'
 import { SectionEditor, type EditorExactSelectionSnapshot, type SaveState } from './section-editor'
 import { CommentsPanel, type PendingCommentSelection } from './comments-panel'
 import type { WritingWorkspaceProps } from './writing-workspace'
@@ -70,7 +61,10 @@ export function WritingWorkspaceView(input: {
   controller: WritingWorkspaceController
 }): React.JSX.Element {
   const { props, controller } = input
-  const autocomplete = useAutocompleteSession(props.projectSessionId)
+  const v2 = props.project.manuscriptFormat === 'v2'
+  const autocomplete = useAutocompleteSession(props.projectSessionId, !v2)
+  const [manuscriptContext, setManuscriptContext] = useState<ManuscriptAgentContext>()
+  const [reviewProposalId, setReviewProposalId] = useState<string>()
   const [agentSessionRequest, setAgentSessionRequest] = useState<{
     requestId: string
     agentSessionId: string
@@ -107,9 +101,6 @@ export function WritingWorkspaceView(input: {
     setBriefOpen,
     briefError,
     setBriefError,
-    publicationOpen,
-    setPublicationOpen,
-    publicationQuery,
     activeWorkspace,
     setActiveWorkspace,
     editorSaveState,
@@ -146,13 +137,19 @@ export function WritingWorkspaceView(input: {
     moveOutlineSection,
     createOutlineSection,
     deleteOutlineSection,
-    openPreviewWorkspace,
-    exportNativeJsonForActiveSection,
-    exportMarkdownForActiveSection,
-    openPublicationPreflight,
     openOutlineEditor,
     openChecksFromManuscript
   } = controller
+  const manuscriptTabOpen = workbench.tabs.some((tab) => tab.kind === 'manuscript')
+  useEffect(() => {
+    if (!reviewProposalId || workbench.activeId !== 'manuscript') return
+    window.dispatchEvent(
+      new CustomEvent('writellm-v2-refresh', {
+        detail: { proposalId: reviewProposalId }
+      })
+    )
+    setReviewProposalId(undefined)
+  }, [reviewProposalId, workbench.activeId])
 
   const openCommentThread = (thread: CommentThreadSummary): void => {
     setOverlappingCommentThreadIds([])
@@ -248,6 +245,8 @@ export function WritingWorkspaceView(input: {
 
   const sidebar = (
     <AppSidebar
+      v2={v2}
+      projectSessionId={props.projectSessionId}
       projectName={props.projectName}
       workspace={workspace}
       references={references.effectiveReferenceIndex}
@@ -258,7 +257,6 @@ export function WritingWorkspaceView(input: {
       onSelectSection={(sectionId) => void selectSection(sectionId)}
       onOpenBrief={() => setBriefOpen(true)}
       onOpenOutlineEditor={() => void openOutlineEditor()}
-      onOpenPreview={() => void openPreviewWorkspace()}
       onOpenKnowledge={() => {
         setActiveWorkspace('knowledge')
       }}
@@ -322,30 +320,46 @@ export function WritingWorkspaceView(input: {
             setCommentPromptRequest({ requestId: crypto.randomUUID(), threadIds: [...threadIds] })
             props.onAgentOpenChange(true)
           }}
-          onReanchor={async (thread) => {
-            if (thread.sectionId !== activeSectionId)
-              throw new Error('Open the comment section before linking a selection')
-            const saved = await flushCurrent()
-            if (!saved) throw new Error('Manuscript selection could not be saved')
-            const selection = editorActions.captureSelection()
-            if (selection === null || selection === undefined)
-              throw new Error('Select manuscript text before linking the comment')
-            await window.desktop.manuscript.reanchorComment({
-              projectSessionId: props.projectSessionId,
-              threadId: thread.threadId,
-              expectedVersion: thread.version,
-              revisionId: selection.capturedRevisionId,
-              contentHash: selection.capturedContentHash,
-              quote: selection.selectedText,
-              segments: selection.commentSegments
-            })
-          }}
+          onReanchor={
+            v2
+              ? undefined
+              : async (thread) => {
+                  if (thread.sectionId !== activeSectionId)
+                    throw new Error('Open the comment section before linking a selection')
+                  const saved = await flushCurrent()
+                  if (!saved) throw new Error('Manuscript selection could not be saved')
+                  const selection = editorActions.captureSelection()
+                  if (selection === null || selection === undefined)
+                    throw new Error('Select manuscript text before linking the comment')
+                  await window.desktop.manuscript.reanchorComment({
+                    projectSessionId: props.projectSessionId,
+                    threadId: thread.threadId,
+                    expectedVersion: thread.version,
+                    revisionId: selection.capturedRevisionId,
+                    contentHash: selection.capturedContentHash,
+                    quote: selection.selectedText,
+                    segments: selection.commentSegments
+                  })
+                }
+          }
           onError={props.onError}
         />
       }
     />
   )
-  const manuscript = (
+  const manuscript = v2 ? (
+    manuscriptTabOpen && (
+      <Manuscript
+        project={props.project}
+        sectionId={activeSectionId ?? undefined}
+        onAgent={(text, passage) => {
+          if (text.trim()) setManuscriptContext({ text, passage })
+          workbench.requestTool('agent')
+          props.onAgentOpenChange(true)
+        }}
+      />
+    )
+  ) : (
     <SidebarInset ref={manuscriptScrollRef} className='size-full min-h-0 overflow-auto'>
       <main className='mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 p-4'>
         {workspaceQuery.isError ? (
@@ -363,7 +377,7 @@ export function WritingWorkspaceView(input: {
           </div>
         ) : editorQuery.data && activeSummary ? (
           <section className='flex flex-col gap-2'>
-            <div className='flex min-w-0 flex-col items-stretch gap-2'>
+            <div className='flex min-w-0 items-start gap-2'>
               <Textarea
                 ref={sectionTitleRef}
                 id='section-title'
@@ -384,6 +398,12 @@ export function WritingWorkspaceView(input: {
                   })
                 }}
                 className='h-auto min-h-0 min-w-0 flex-1 resize-none overflow-hidden border-0 bg-transparent px-0 py-0 text-3xl font-semibold tracking-tight shadow-none [field-sizing:content] focus-visible:ring-2 focus-visible:ring-ring md:text-3xl'
+              />
+              <SectionCopy
+                key={activeSummary.section.sectionId}
+                projectSessionId={props.projectSessionId}
+                sectionId={activeSummary.section.sectionId}
+                format='v1'
               />
             </div>
             {metadataError ? (
@@ -417,6 +437,15 @@ export function WritingWorkspaceView(input: {
   )
   const agent = (
     <AgentPanel
+      v2={v2}
+      v2HasBody={v2 && (workspace?.characterCount ?? 0) > 0}
+      manuscriptContext={manuscriptContext}
+      onManuscriptContextConsumed={(context) => {
+        setManuscriptContext((current) => (current === context ? undefined : current))
+      }}
+      onReviewManuscriptProposal={async (proposalId, sectionId) => {
+        if (await selectSection(sectionId)) setReviewProposalId(proposalId)
+      }}
       open
       onOpenChange={props.onAgentOpenChange}
       onOpenSettings={props.onOpenSettings}
@@ -447,6 +476,7 @@ export function WritingWorkspaceView(input: {
   return (
     <SidebarProvider className='min-h-0 min-w-0 flex-1 flex-col' defaultSidebarWidth={360}>
       <DockingWorkbench
+        v2={v2}
         controller={workbench}
         projectSessionId={props.projectSessionId}
         activeWorkspace={activeWorkspace}
@@ -496,9 +526,6 @@ export function WritingWorkspaceView(input: {
                 <DropdownMenuContent align='end'>
                   <DropdownMenuLabel>Section actions</DropdownMenuLabel>
                   <DropdownMenuGroup>
-                    <DropdownMenuItem onSelect={() => void openPublicationPreflight()}>
-                      <FileCheck2 /> Publication preflight
-                    </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => void manuscriptImport.openManuscriptImport()}>
                       <Upload /> Import manuscript
                     </DropdownMenuItem>
@@ -507,12 +534,6 @@ export function WritingWorkspaceView(input: {
                     >
                       <FolderOpen /> Import LaTeX project folder
                     </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => void exportNativeJsonForActiveSection()}>
-                      <Download /> Export Native JSON
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => void exportMarkdownForActiveSection()}>
-                      <Download /> Export Markdown
-                    </DropdownMenuItem>
                   </DropdownMenuGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -520,20 +541,22 @@ export function WritingWorkspaceView(input: {
           ) : null
         }
         autocomplete={
-          <AutocompleteMenu
-            status={
-              workbench.activeId?.startsWith('section:') && activeSectionId
-                ? autocompleteStatuses[activeSectionId]
-                : 'idle'
-            }
-            session={autocomplete.session}
-            busy={autocomplete.busy}
-            open={autocompleteMenuOpen}
-            onOpenChange={setAutocompleteMenuOpen}
-            onToggle={(enabled) => void autocomplete.toggle(enabled)}
-            onResetOverrides={() => void autocomplete.resetOverrides()}
-            onStyle={(style) => void autocomplete.setStyle(style)}
-          />
+          v2 ? undefined : (
+            <AutocompleteMenu
+              status={
+                workbench.activeId?.startsWith('section:') && activeSectionId
+                  ? autocompleteStatuses[activeSectionId]
+                  : 'idle'
+              }
+              session={autocomplete.session}
+              busy={autocomplete.busy}
+              open={autocompleteMenuOpen}
+              onOpenChange={setAutocompleteMenuOpen}
+              onToggle={(enabled) => void autocomplete.toggle(enabled)}
+              onResetOverrides={() => void autocomplete.resetOverrides()}
+              onStyle={(style) => void autocomplete.setStyle(style)}
+            />
+          )
         }
       />
 
@@ -579,7 +602,7 @@ export function WritingWorkspaceView(input: {
         </DialogContent>
       </Dialog>
 
-      {workspace ? (
+      {!v2 && workspace ? (
         <OutlineEditPanel
           open={outlineEditOpen}
           workspace={workspace}
@@ -624,22 +647,6 @@ export function WritingWorkspaceView(input: {
         />
       ) : null}
 
-      <PublicationPreflightDialog
-        open={publicationOpen}
-        preview={publicationQuery.data}
-        pending={publicationQuery.isPending || publicationQuery.isFetching}
-        error={publicationQuery.isError}
-        onOpenChange={setPublicationOpen}
-        onRetry={() => void publicationQuery.refetch()}
-        onNavigate={(target) => {
-          setPublicationOpen(false)
-          void selectSection(target.sectionId).then((selected) => {
-            if (!selected || target.blockId === null) return
-            requestAnimationFrame(() => editorActions.revealBlock(target.blockId ?? ''))
-          })
-        }}
-      />
-
       <ManuscriptImportDialog
         key={manuscriptImport.importPlan?.planId ?? 'empty-import-plan'}
         open={manuscriptImport.importOpen}
@@ -675,136 +682,6 @@ const editorSaveStateLabels: Record<SaveState, string> = {
 }
 
 const SECTION_TITLE_MAX_LENGTH = 500
-
-function PublicationPreflightDialog(props: {
-  open: boolean
-  preview: PublicationPreview | undefined
-  pending: boolean
-  error: boolean
-  onOpenChange(open: boolean): void
-  onRetry(): void
-  onNavigate(target: NonNullable<PublicationPreview['findings'][number]['target']>): void
-}): React.JSX.Element {
-  return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent className='max-h-[85vh] overflow-y-auto sm:max-w-3xl'>
-        <DialogHeader>
-          <DialogTitle>Publication preflight</DialogTitle>
-          <DialogDescription>
-            One captured publication model drives DOCX, LaTeX, and PDF output.
-          </DialogDescription>
-        </DialogHeader>
-        {props.pending ? (
-          <div className='flex min-h-40 items-center justify-center gap-2 text-muted-foreground'>
-            <Spinner /> Verifying manuscript and assets…
-          </div>
-        ) : props.error || props.preview === undefined ? (
-          <Alert variant='destructive'>
-            <AlertCircle />
-            <AlertTitle>Preflight unavailable</AlertTitle>
-            <AlertDescription className='flex items-center justify-between gap-3'>
-              The current publication state could not be captured.
-              <Button size='sm' variant='outline' onClick={props.onRetry}>
-                Retry
-              </Button>
-            </AlertDescription>
-          </Alert>
-        ) : (
-          <div className='grid gap-4'>
-            <div className='grid grid-cols-2 gap-3 sm:grid-cols-4'>
-              <PreflightMetric label='Nodes' value={props.preview.nodeCount} />
-              <PreflightMetric label='Figures' value={props.preview.figureCount} />
-              <PreflightMetric label='References' value={props.preview.referenceCount} />
-              <PreflightMetric
-                label='Findings'
-                value={props.preview.errorCount + props.preview.warningCount}
-              />
-            </div>
-            <Alert variant={props.preview.ready ? 'default' : 'destructive'}>
-              {props.preview.ready ? <CheckCircle2 /> : <AlertCircle />}
-              <AlertTitle>
-                {props.preview.ready ? 'Ready to publish' : 'Resolve publication errors'}
-              </AlertTitle>
-              <AlertDescription>
-                {props.preview.errorCount} errors · {props.preview.warningCount} warnings · source{' '}
-                {props.preview.sourceHash.slice(0, 12)}
-              </AlertDescription>
-            </Alert>
-            <div className='grid gap-4 rounded-md border p-4 sm:grid-cols-[minmax(0,1fr)_12rem]'>
-              <div className='grid content-start gap-2 text-sm'>
-                <p className='font-medium'>Print layout</p>
-                <p className='text-muted-foreground'>
-                  {props.preview.options.pageSize === 'A4'
-                    ? 'A4 · 210 × 297 mm'
-                    : 'Letter · 8.5 × 11 in'}
-                </p>
-                <p className='text-muted-foreground'>
-                  Margins {props.preview.options.marginsMm.top} /{' '}
-                  {props.preview.options.marginsMm.right} / {props.preview.options.marginsMm.bottom}{' '}
-                  / {props.preview.options.marginsMm.left} mm
-                </p>
-                <div className='flex flex-wrap gap-2 pt-1'>
-                  <Badge variant='outline'>{props.preview.options.template}</Badge>
-                  <Badge variant='outline'>Page numbers</Badge>
-                  {props.preview.options.includeTableOfContents ? (
-                    <Badge variant='outline'>Table of contents</Badge>
-                  ) : null}
-                  {props.preview.options.includeReferences ? (
-                    <Badge variant='outline'>References</Badge>
-                  ) : null}
-                </div>
-              </div>
-              <div
-                className={`mx-auto flex w-32 flex-col border bg-background p-3 shadow-sm ${
-                  props.preview.options.pageSize === 'A4' ? 'aspect-[210/297]' : 'aspect-[8.5/11]'
-                }`}
-                role='img'
-                aria-label={`${props.preview.options.pageSize} print page preview`}
-              >
-                <div className='mt-3 h-2 w-3/4 rounded-sm bg-foreground/70' />
-                <div className='mt-4 h-1 w-full rounded-sm bg-muted-foreground/30' />
-                <div className='mt-1 h-1 w-11/12 rounded-sm bg-muted-foreground/30' />
-                <div className='mt-1 h-1 w-4/5 rounded-sm bg-muted-foreground/30' />
-                <div className='mt-auto text-center text-[8px] text-muted-foreground'>1</div>
-              </div>
-            </div>
-            {props.preview.findings.length === 0 ? (
-              <p className='rounded-md border p-4 text-sm text-muted-foreground'>
-                No publication losses or blocking issues were found.
-              </p>
-            ) : (
-              <div className='grid gap-2'>
-                {props.preview.findings.map((finding) => (
-                  <button
-                    key={finding.findingId}
-                    type='button'
-                    className='flex w-full items-start gap-3 rounded-md border p-3 text-left hover:bg-muted/50 disabled:cursor-default'
-                    disabled={finding.target === null}
-                    onClick={() => finding.target && props.onNavigate(finding.target)}
-                  >
-                    <Badge variant={finding.severity === 'error' ? 'destructive' : 'secondary'}>
-                      {finding.severity}
-                    </Badge>
-                    <span className='min-w-0 flex-1 text-sm'>{finding.message}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function PreflightMetric(props: { label: string; value: number }): React.JSX.Element {
-  return (
-    <div className='rounded-md border p-3'>
-      <p className='text-xs text-muted-foreground'>{props.label}</p>
-      <p className='mt-1 text-lg font-semibold tabular-nums'>{props.value}</p>
-    </div>
-  )
-}
 
 function ReferenceSourceDialog(props: {
   projectSessionId: string

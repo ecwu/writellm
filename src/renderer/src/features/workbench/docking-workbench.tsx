@@ -58,6 +58,7 @@ import { EmbeddedWorkspaceContext } from './embedded-workspace'
 type SidebarElement = ReactElement<React.ComponentProps<typeof AppSidebar>>
 interface Props {
   controller: WorkbenchController
+  v2?: boolean
   projectSessionId: string
   activeWorkspace: WorkspaceKind
   activeSectionId: string | null
@@ -79,9 +80,9 @@ const titles = {
   writing_rules: 'Writing rules',
   comments: 'Comments',
   knowledge: 'Knowledge',
-  preview: 'Preview',
   assets: 'Assets',
-  checks: 'Checks'
+  checks: 'Checks',
+  manuscript: 'Manuscript'
 }
 const WorkbenchContext = createContext<Props | null>(null)
 function useWorkbenchProps(): Props {
@@ -243,18 +244,19 @@ function ContentArea(): React.JSX.Element {
   const syncing = useRef(false)
   const [pages, setPages] = useState(new Map<string, ReactElement>())
   const active = controller.tabs.find((tab) => tabId(tab) === controller.activeId)
+  const manuscriptActive = active?.kind === 'section' || active?.kind === 'manuscript'
   useLayoutEffect(() => {
     setPages((previous) => {
       const next = new Map(
         [...previous].filter(([id]) => controller.tabs.some((tab) => tabId(tab) === id))
       )
-      if (owner.alternateWorkspace && active && active.kind !== 'section')
+      if (owner.alternateWorkspace && active && !manuscriptActive)
         next.set(tabId(active), owner.alternateWorkspace)
       return next
     })
-  }, [owner.alternateWorkspace, active, controller.tabs])
+  }, [owner.alternateWorkspace, active, controller.tabs, manuscriptActive])
   const nodes = new Map(pages)
-  if (active && active.kind !== 'section' && owner.alternateWorkspace)
+  if (active && !manuscriptActive && owner.alternateWorkspace)
     nodes.set(tabId(active), owner.alternateWorkspace)
   useEffect(() => {
     if (!api) return
@@ -340,8 +342,8 @@ function ContentArea(): React.JSX.Element {
       </div>
       <div className='relative flex min-h-0 min-w-0 flex-1 overflow-hidden'>
         <div
-          className={active?.kind === 'section' ? 'flex size-full min-h-0 min-w-0' : 'hidden'}
-          inert={active?.kind !== 'section'}
+          className={manuscriptActive ? 'flex size-full min-h-0 min-w-0' : 'hidden'}
+          inert={!manuscriptActive}
         >
           {owner.manuscript}
         </div>
@@ -363,7 +365,9 @@ function ContentArea(): React.JSX.Element {
             <EmptyHeader>
               <EmptyTitle>No open tabs</EmptyTitle>
               <EmptyDescription>
-                Open a section or choose a workspace from the activity bar.
+                {owner.v2
+                  ? 'Open Manuscript or choose a workspace from the activity bar.'
+                  : 'Open a section or choose a workspace from the activity bar.'}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
@@ -504,6 +508,7 @@ export function DockingWorkbench(props: Props): React.JSX.Element {
           ])
         )
         dock.fromJSON({ grid: grid as SerializedDockview['grid'], panels })
+        if (current.current.v2) removeTool(dock, 'find')
         initialVisibility.current = {
           agent: ids.includes('agent'),
           outline: ids.includes('outline')
@@ -623,6 +628,7 @@ export function DockingWorkbench(props: Props): React.JSX.Element {
     const tabs = props.controller.tabs
     const setTool = (tool: WorkbenchTool, open: boolean) => {
       if (!live()) return
+      if (current.current.v2 && tool === 'find') return
       if (tool === 'agent') current.current.onAgentOpenChange(open)
       if (tool === 'outline') setOutlineOpen(open)
       if (open) addTool(api, tool)
@@ -644,7 +650,9 @@ export function DockingWorkbench(props: Props): React.JSX.Element {
       projectSessionId: current.current.projectSessionId,
       tools: panelIds.split('|').filter((id) => id && id !== 'content') as WorkbenchTool[],
       pages: tabs.flatMap((tab) =>
-        tab.kind !== 'section' && tab.kind !== 'notebook' ? [tab.kind as LayoutPage] : []
+        tab.kind !== 'section' && tab.kind !== 'notebook' && tab.kind !== 'manuscript'
+          ? [tab.kind]
+          : []
       ),
       canCreateNotebook: tabs.filter((tab) => tab.kind === 'notebook').length < 10,
       setTool,
@@ -681,6 +689,7 @@ export function DockingWorkbench(props: Props): React.JSX.Element {
             props.onWorkspace('comments')
           }}
           onOpenFind={() => {
+            if (props.v2) return
             if (api) addTool(api, 'find')
             props.onWorkspace('find')
           }}

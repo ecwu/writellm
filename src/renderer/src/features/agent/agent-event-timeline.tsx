@@ -68,7 +68,7 @@ import {
 import { AcpProgressItem } from './agent-acp-progress'
 import { AgentDisclosure, AgentDisclosureProvider } from './agent-disclosure'
 import { ProposalPresentation } from './proposal-presentation'
-import { blockOperationDisplays, deliveryLabel } from './agent-panel-logic'
+import { blockOperationDisplays, deliveryLabel, v2BodyMutation } from './agent-panel-logic'
 
 export function EventTimeline(props: {
   presentation: AgentPresentation
@@ -921,7 +921,7 @@ function ProposalMessage(props: {
   const preview = proposal.payload.preview
   const isPending = props.item.pending
   const isOutdated = props.item.outdated
-  const canUndo = props.item.canUndo
+  const canUndo = props.item.canUndo && !v2BodyMutation(proposal)
   const sources = props.item.citations
   const detail = (
     <div className='flex min-w-0 flex-col gap-3 overflow-hidden'>

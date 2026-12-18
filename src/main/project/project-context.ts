@@ -23,6 +23,8 @@ import type { ChangeSetBatchService } from '../agent/change-set-batch-service'
 import type { NotebookRegistry } from '../knowledge/notebook-registry'
 import type { ReferenceLibraryService } from '../references/reference-library-service'
 
+export { cleanupProjectCompilerTemp } from '../editor-v2/compile-temp'
+
 /** Main-only authority for the currently open project. */
 export interface ProjectContext {
   readonly projectRoot: string
@@ -57,6 +59,9 @@ export function toActiveProject(context: ProjectContext): ActiveProject {
   return {
     projectId: context.manifest.projectId,
     projectSessionId: context.projectSessionId,
-    displayName: context.displayName
+    displayName: context.displayName,
+    ...(context.manifest.manuscriptFormat === undefined
+      ? {}
+      : { manuscriptFormat: context.manifest.manuscriptFormat })
   }
 }

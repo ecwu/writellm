@@ -316,8 +316,23 @@ export const generateImageArgsSchema = z.discriminatedUnion('mode', [
   })
 ])
 
+export const generateV2ImageArgsSchema = strictObject({
+  mode: z.literal('insert'),
+  ...generateImageCommonShape,
+  baseRevisionId: z.uuid().describe('Copy the exact revisionId from read_section.'),
+  anchor: strictObject({ blockId: z.uuid(), expectedBlockHash: z.hash('sha256') })
+    .nullable()
+    .default(null)
+    .describe('Use a fully read LaTeX fragment ID and hash, or null for an empty section.'),
+  placement: z.enum(['before', 'after', 'start'])
+}).refine(
+  ({ anchor, placement }) => (anchor === null) === (placement === 'start'),
+  'Use start for an empty section or before or after a fragment anchor'
+)
+
 export const normalizedGenerateImageArgsSchema = strictObject({
   sectionId: sectionIdSchema,
+  baseRevisionId: sectionRevisionIdSchema.optional(),
   anchor: blockPreconditionSchema.nullable(),
   placement: z.enum(['before', 'after', 'start', 'end']),
   prompt: generateImageCommonShape.prompt,
@@ -561,6 +576,65 @@ export const modelSubmitSectionChangeArgsSchema = strictObject({
   citationIds: mutationCitationIdsSchema
 })
 
+const v2FragmentTargetSchema = strictObject({
+  fragmentId: z.uuid(),
+  expectedHash: z.hash('sha256')
+})
+const v2SourceSchema = z.string().min(1).max(65_536)
+const v2InsertFragmentSchema = strictObject({
+  type: z.literal('insertFragment'),
+  anchor: v2FragmentTargetSchema.nullable(),
+  placement: z.enum(['before', 'after', 'start']),
+  source: v2SourceSchema
+})
+const v2ReplaceFragmentSchema = strictObject({
+  type: z.literal('replaceFragment'),
+  target: v2FragmentTargetSchema,
+  source: v2SourceSchema
+})
+const v2DeleteFragmentSchema = strictObject({
+  type: z.literal('deleteFragment'),
+  target: v2FragmentTargetSchema
+})
+
+export const modelSubmitV2SectionChangeArgsSchema = strictObject({
+  format: z.literal('v2'),
+  sectionId: sectionIdSchema,
+  baseRevisionId: z.uuid(),
+  operations: z
+    .array(
+      z.discriminatedUnion('type', [
+        v2InsertFragmentSchema,
+        v2ReplaceFragmentSchema,
+        v2DeleteFragmentSchema
+      ])
+    )
+    .min(1)
+    .max(AGENT_MUTATION_OPERATION_LIMIT),
+  citationIds: mutationCitationIdsSchema
+})
+
+export const v2SectionMutationSchema = strictObject({
+  schemaVersion: z.literal(1),
+  sectionId: sectionIdSchema,
+  baseRevisionId: sectionRevisionIdSchema,
+  operations: z.array(z.never()).length(0),
+  citationIds: mutationCitationIdsSchema,
+  v2: strictObject({
+    operations: z
+      .array(
+        z.discriminatedUnion('type', [
+          v2InsertFragmentSchema.extend({ fragmentId: z.uuid() }),
+          v2ReplaceFragmentSchema,
+          v2DeleteFragmentSchema
+        ])
+      )
+      .min(1)
+      .max(AGENT_MUTATION_OPERATION_LIMIT)
+  })
+})
+export type V2SectionMutation = z.infer<typeof v2SectionMutationSchema>
+
 export const mutationCitedSourceSchema = strictObject({
   evidenceSchemaVersion: z.literal(2).optional(),
   citationId: mutationCitationIdSchema,
@@ -797,6 +871,7 @@ const generatedImageMutationSchema = strictObject({
   schemaVersion: z.literal(1),
   sectionId: sectionIdSchema,
   baseRevisionId: sectionRevisionIdSchema,
+  v2: z.literal(true).optional(),
   anchor: blockPreconditionSchema.nullable(),
   placement: z.enum(['before', 'after', 'start', 'end']),
   prompt: z.string().min(1).max(16_384),
@@ -833,7 +908,7 @@ export const persistedMutationProposalPayloadSchema = z.discriminatedUnion('kind
   strictObject({
     schemaVersion: z.literal(AGENT_MUTATION_SCHEMA_VERSION),
     kind: z.literal('section_patch'),
-    mutation: sectionPatchSchema,
+    mutation: z.union([sectionPatchSchema, v2SectionMutationSchema]),
     preview: mutationPreviewSchema,
     provenance: proposalProvenanceSchema
   }),

@@ -60,7 +60,8 @@ export async function createProjectClone(options: {
   const stage = join(parent, `.writellm-clone-${token}.partial`)
   const cloneManifest = createProjectManifest({
     projectId: (options.createId ?? randomUUID)(),
-    createdAt: (options.now ?? (() => new Date()))().toISOString()
+    createdAt: (options.now ?? (() => new Date()))().toISOString(),
+    manuscriptFormat: options.sourceManifest.manuscriptFormat
   })
   options.log.info(
     {

@@ -17,7 +17,17 @@ export interface AgentPanelPromptRequest {
   commentThreadIds?: readonly string[]
 }
 
+export interface ManuscriptAgentContext {
+  passage?: import('../../../../shared/contracts/editor-v2').V2Passage
+  text: string
+}
+
 export interface AgentPanelProps {
+  v2?: boolean
+  v2HasBody?: boolean
+  manuscriptContext?: ManuscriptAgentContext
+  onManuscriptContextConsumed?(context: ManuscriptAgentContext): void
+  onReviewManuscriptProposal?(proposalId: string, sectionId: string): Promise<void>
   sessionRequest?: { requestId: string; agentSessionId: string } | null
   onSessionRequestHandled?(): void
   open: boolean

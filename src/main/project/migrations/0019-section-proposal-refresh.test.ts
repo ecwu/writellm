@@ -45,6 +45,11 @@ describe('migration 0019 section proposal refresh', () => {
     const legacy = new Database(databasePath)
     legacy.pragma('foreign_keys = OFF')
     legacy.exec(`
+      DROP TRIGGER section_revision_format_insert;
+      DROP TRIGGER section_revision_format_update;
+      DROP TABLE section_drafts;
+      ALTER TABLE project_meta DROP COLUMN manuscript_layout_json;
+      ALTER TABLE project_meta DROP COLUMN manuscript_format;
       DROP INDEX IF EXISTS parse_tasks_remote_source_idx;
       ALTER TABLE parse_tasks DROP COLUMN provider_config_id;
       ALTER TABLE parse_tasks DROP COLUMN provider_source_id;

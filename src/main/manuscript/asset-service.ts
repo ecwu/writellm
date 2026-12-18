@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto'
 import { lstat, readFile, rm } from 'node:fs/promises'
 import type Database from 'better-sqlite3'
 import type { Logger } from 'pino'
+import { v2SectionMutationSchema } from '../../shared/contracts/agent-mutations'
 import { sha256 as hashSha256 } from '../../shared/hash'
+import { applyV2Operations } from '../editor-v2/apply-operations'
+import { parseTex } from '../editor-v2/tex-grammar'
 import type { JobStore } from '../jobs/job-store'
 import {
   manuscriptAssetIdSchema,
@@ -25,6 +28,13 @@ import type { ManuscriptAssetTable } from '../project/database-types'
 import type { ProjectDatabase } from '../project/project-database'
 import { MANUSCRIPT_ASSETS_DIRECTORY, resolveProjectPath } from '../project/project-paths'
 import { writeAtomicFile } from '../storage/atomic-file'
+import {
+  TEX_SECTION_SCHEMA_VERSION,
+  decodeTexSectionContent,
+  joinTexFragments,
+  locateTexResources,
+  unvalidatedTexAssetIds
+} from './tex-section-content'
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 const MAX_IMAGE_EDGE = 8_192
@@ -334,10 +344,17 @@ export class ManuscriptAssetService {
     const pageRows = rows.slice(0, input.limit)
     const exactReferences = this.#currentReferences(pageRows.map((row) => row.asset_id))
     const variants = this.#variantReferences(pageRows.map((row) => row.asset_id))
+    const sourceReferences = this.options.database.read(collectSourceAssetDependencies)
     const items = await Promise.all(
       pageRows.map(async (row) => {
         const inspected = await this.#inspectForWorkspace(row)
         const protectionReasons = protectionReasonsFor(row)
+        const draftReferenceCount = sourceReferences.drafts.get(row.asset_id) ?? 0
+        const proposalReferenceCount = sourceReferences.proposals.get(row.asset_id) ?? 0
+        if (draftReferenceCount > 0) protectionReasons.push('retained_draft')
+        if (proposalReferenceCount > 0 && !protectionReasons.includes('retained_proposal')) {
+          protectionReasons.push('retained_proposal')
+        }
         const currentReferences = exactReferences.get(row.asset_id) ?? []
         return {
           assetId: row.asset_id,
@@ -353,7 +370,7 @@ export class ManuscriptAssetService {
           currentReferences,
           currentReferenceCount: currentReferences.length,
           historicalReferenceCount: row.historical_reference_count,
-          proposalReferenceCount: row.proposal_reference_count,
+          proposalReferenceCount: row.proposal_reference_count + proposalReferenceCount,
           protectionReasons,
           canDelete: protectionReasons.length === 0,
           generation: this.#generationLineage(row),
@@ -533,7 +550,8 @@ export class ManuscriptAssetService {
         database
           .prepare(
             `SELECT reference.asset_id, section.section_id, section.title,
-                    revision.section_revision_id, revision.content_json
+                    revision.section_revision_id, revision.content_json,
+                    revision.content_schema_version, revision.content_hash
              FROM section_revision_assets reference
              JOIN sections section ON section.current_revision_id = reference.section_revision_id
              JOIN section_revisions revision
@@ -547,16 +565,35 @@ export class ManuscriptAssetService {
           title: string
           section_revision_id: string
           content_json: string
+          content_schema_version: number
+          content_hash: string
         }>
     )
     for (const row of rows) {
       const references = result.get(row.asset_id) ?? []
-      collectCurrentAssetReferences(
-        JSON.parse(row.content_json) as BlockNoteDocument,
-        row.asset_id,
-        row,
-        references
-      )
+      if (row.content_schema_version === TEX_SECTION_SCHEMA_VERSION) {
+        const fragments = decodeTexSectionContent(row.content_json, row.content_hash)
+        for (const { resource, fragmentId } of locateTexResources(
+          fragments,
+          joinTexFragments(fragments)
+        )) {
+          if (resource.kind !== 'figure' || resource.assetId !== row.asset_id) continue
+          references.push({
+            sectionId: row.section_id,
+            sectionRevisionId: row.section_revision_id,
+            sectionTitle: row.title,
+            blockId: fragmentId,
+            figureId: null
+          })
+        }
+      } else {
+        collectCurrentAssetReferences(
+          JSON.parse(row.content_json) as BlockNoteDocument,
+          row.asset_id,
+          row,
+          references
+        )
+      }
       result.set(row.asset_id, references.slice(0, 200))
     }
     return result
@@ -604,10 +641,14 @@ export class ManuscriptAssetService {
       proposal_reference: 0 | 1
       lineage_reference: 0 | 1
     }
+    const sourceReferences = collectSourceAssetDependencies(database)
     return [
       ...(row.current_reference === 1 ? (['current_revision'] as const) : []),
       ...(row.historical_reference === 1 ? (['retained_history'] as const) : []),
-      ...(row.proposal_reference === 1 ? (['retained_proposal'] as const) : []),
+      ...(row.proposal_reference === 1 || sourceReferences.proposals.has(assetId)
+        ? (['retained_proposal'] as const)
+        : []),
+      ...(sourceReferences.drafts.has(assetId) ? (['retained_draft'] as const) : []),
       ...(row.lineage_reference === 1 ? (['candidate_lineage'] as const) : [])
     ]
   }
@@ -841,7 +882,16 @@ export function recordRevisionAssetReferences(
   document: BlockNoteDocument,
   now: string
 ): void {
-  for (const assetId of collectReferencedAssetIds(document)) {
+  recordRevisionAssetIds(database, revisionId, collectReferencedAssetIds(document), now)
+}
+
+export function recordRevisionAssetIds(
+  database: Database.Database,
+  revisionId: string,
+  assetIds: ReadonlySet<string>,
+  now: string
+): void {
+  for (const assetId of assetIds) {
     const exists = cachedStatement(
       database,
       "SELECT 1 FROM manuscript_assets WHERE asset_id = ? AND deletion_state = 'active'",
@@ -855,6 +905,57 @@ export function recordRevisionAssetReferences(
       .prepare('UPDATE manuscript_assets SET last_referenced_at = ? WHERE asset_id = ?')
       .run(now, assetId)
   }
+}
+
+function collectSourceAssetDependencies(database: Database.Database): {
+  drafts: Map<string, number>
+  proposals: Map<string, number>
+} {
+  const drafts = new Map<string, number>()
+  const proposals = new Map<string, number>()
+  if (
+    cachedStatement(
+      database,
+      "SELECT 1 FROM project_meta WHERE singleton_id = 1 AND manuscript_format = 'v2'",
+      { pluck: true }
+    ).get() !== 1
+  )
+    return { drafts, proposals }
+
+  const draftSources = cachedStatement(database, 'SELECT content FROM section_drafts', {
+    pluck: true
+  }).iterate() as Iterable<string>
+  for (const source of draftSources) {
+    for (const id of unvalidatedTexAssetIds(source)) drafts.set(id, (drafts.get(id) ?? 0) + 1)
+  }
+  const pending = cachedStatement(
+    database,
+    `SELECT json_extract(proposal.payload_json, '$.mutation') AS mutation_json,
+            revision.content_json, revision.content_hash, revision.content_body_retained
+     FROM mutation_proposals proposal
+     JOIN section_revisions revision ON revision.section_revision_id = proposal.base_revision_id
+     WHERE proposal.kind = 'section_patch' AND proposal.status IN ('pending', 'generating')
+       AND json_type(proposal.payload_json, '$.mutation.v2') = 'object'`
+  ).iterate() as Iterable<{
+    mutation_json: string
+    content_json: string
+    content_hash: string
+    content_body_retained: 0 | 1
+  }>
+  for (const row of pending) {
+    if (row.content_body_retained !== 1) {
+      throw new Error('Pending LaTeX proposal base is unavailable')
+    }
+    const mutation = v2SectionMutationSchema.parse(JSON.parse(row.mutation_json))
+    const base = decodeTexSectionContent(row.content_json, row.content_hash)
+    const candidate = applyV2Operations(base, mutation.v2.operations)
+    const assetIds = new Set<string>()
+    for (const resource of parseTex(joinTexFragments(candidate))) {
+      if (resource.kind === 'figure') assetIds.add(resource.assetId)
+    }
+    for (const id of assetIds) proposals.set(id, (proposals.get(id) ?? 0) + 1)
+  }
+  return { drafts, proposals }
 }
 
 function protectionReasonsFor(

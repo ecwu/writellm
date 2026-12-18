@@ -27,11 +27,21 @@ const CITATION_MARKER_PATTERN = /\uE000citation:(\d+)\uE001/gu
 
 export function manuscriptToMarkdown(
   manuscript: ManuscriptAssembly,
-  assetPath: (logicalUrl: string) => string
+  assetPath: (logicalUrl: string) => string,
+  layout?: { includeReferences: boolean; includeTableOfContents: boolean }
 ): { markdown: string; lossReport: ManuscriptMarkdownLossReport } {
   const losses: ManuscriptMarkdownLoss[] = []
   const chunks: string[] = []
-  const citationNumbers = referenceNumberMap(buildManuscriptReferenceIndex(manuscript))
+  const references = buildManuscriptReferenceIndex(manuscript)
+  const citationNumbers = referenceNumberMap(references)
+  if (layout?.includeTableOfContents && manuscript.sections.length) {
+    chunks.push(
+      '# Contents',
+      manuscript.sections
+        .map(({ section }) => `${'  '.repeat(section.level - 1)}- ${escapeHeading(section.title)}`)
+        .join('\n')
+    )
+  }
   for (const item of manuscript.sections) {
     chunks.push(`${'#'.repeat(item.section.level)} ${escapeHeading(item.section.title)}`)
     const body = blocksToMarkdown(
@@ -43,6 +53,12 @@ export function manuscriptToMarkdown(
       citationNumbers
     )
     if (body !== '') chunks.push(body)
+  }
+  if (layout?.includeReferences && references.entries.length) {
+    chunks.push(
+      '# References',
+      ...references.entries.map((entry) => `[${entry.number}] ${escapeHeading(entry.title)}`)
+    )
   }
   return {
     markdown: `${chunks.join('\n\n').trimEnd()}\n`,

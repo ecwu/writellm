@@ -15,8 +15,10 @@ import {
   RotateCcw,
   Settings2,
   Trash2,
-  TriangleAlert
+  TriangleAlert,
+  X
 } from 'lucide-react'
+import { useEffect } from 'react'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -69,7 +71,11 @@ import { AgentModelRecovery } from './agent-model-recovery'
 import { WritingTaskDialog, WritingTaskProgressDock } from './agent-writing-task'
 import { isSectionProposalOutdated, writingSkillDegradationLabel } from './agent-view-model'
 import { AgentAttentionBeam } from './agent-motion'
-import { agentComposerKeyAction, agentComposerRunningAction } from './agent-panel-logic'
+import {
+  agentComposerKeyAction,
+  agentComposerRunningAction,
+  v2BodyMutation
+} from './agent-panel-logic'
 import type { AgentPanelController } from './use-agent-panel-controller'
 
 export function AgentPanelView({
@@ -164,6 +170,7 @@ export function AgentPanelView({
     canCompact,
     restoreSession,
     startRun,
+    submitPrompt,
     stopRun,
     answerUserQuestion,
     declineUserQuestion,
@@ -191,6 +198,17 @@ export function AgentPanelView({
     focusSkillMention
   } = controller
   const skillDegradationWarning = writingSkillDegradationLabel(latestRun)
+  const context = props.manuscriptContext
+  const manuscriptProposal =
+    waitingProposal && props.v2
+      ? (v2BodyMutation(waitingProposal) ??
+        (waitingProposal.kind === 'outline_patch' && props.v2HasBody && props.activeSectionId
+          ? { sectionId: props.activeSectionId }
+          : undefined))
+      : undefined
+  useEffect(() => {
+    if (context) composerTextareaRef.current?.focus()
+  }, [context, composerTextareaRef])
   return (
     <>
       <aside
@@ -340,6 +358,7 @@ export function AgentPanelView({
             onEdit={() => setTaskEditorOpen(true)}
             onResume={resumeWritingTask}
             onBatch={decideChangeSet}
+            onReviewManuscriptProposal={props.onReviewManuscriptProposal}
           />
         ) : null}
 
@@ -426,14 +445,29 @@ export function AgentPanelView({
           ) : waitingProposal !== undefined ? (
             <AgentAttentionDock label='Proposal review'>
               <AgentAttentionBeam attentionKey={waitingProposal.proposalId} paused={busy}>
-                <ReviewBar
-                  proposal={waitingProposal}
-                  feedback={reviewFeedback}
-                  busy={busy}
-                  outdated={isSectionProposalOutdated(waitingProposal, effectiveRevisionIds)}
-                  onFeedbackChange={setReviewFeedback}
-                  onAction={proposalAction}
-                />
+                {manuscriptProposal ? (
+                  <Button
+                    size='sm'
+                    disabled={busy}
+                    onClick={() =>
+                      void props.onReviewManuscriptProposal?.(
+                        waitingProposal.proposalId,
+                        manuscriptProposal.sectionId
+                      )
+                    }
+                  >
+                    Review in Manuscript
+                  </Button>
+                ) : (
+                  <ReviewBar
+                    proposal={waitingProposal}
+                    feedback={reviewFeedback}
+                    busy={busy}
+                    outdated={isSectionProposalOutdated(waitingProposal, effectiveRevisionIds)}
+                    onFeedbackChange={setReviewFeedback}
+                    onAction={proposalAction}
+                  />
+                )}
               </AgentAttentionBeam>
             </AgentAttentionDock>
           ) : workflowState === 'generating' ? (
@@ -534,6 +568,25 @@ export function AgentPanelView({
                 onScopeClick={() => setComposerAddOpen(true)}
                 onSkillClick={focusSkillMention}
               />
+              {context ? (
+                <Button
+                  type='button'
+                  size='xs'
+                  variant='secondary'
+                  className='max-w-full self-start'
+                  aria-label='Remove manuscript context'
+                  title={context.text}
+                  onClick={() => props.onManuscriptContextConsumed?.(context)}
+                >
+                  <span className='truncate'>{context.passage?.text ?? 'Manuscript context'}</span>
+                  <X />
+                </Button>
+              ) : null}
+              {props.v2 && (activeSession?.interactionMode ?? 'write') === 'write' ? (
+                <p className='text-xs text-muted-foreground'>
+                  Body, outline and image changes require review.
+                </p>
+              ) : null}
               {activeRun !== null && pendingMessages.length > 0 ? (
                 <Collapsible
                   open={waitingMessagesOpen}
@@ -744,7 +797,7 @@ export function AgentPanelView({
                         event.preventDefault()
                         if (action === 'steer') void queueMessage('steer')
                         else if (action === 'follow_up') void queueMessage('follow_up')
-                        else void startRun(prompt)
+                        else void submitPrompt()
                       }}
                     />
                     {imageDraft.items.length ? (
@@ -900,7 +953,7 @@ export function AgentPanelView({
                                 }
                                 onClick={(event) => {
                                   if (event.detail > 1) return
-                                  void startRun(prompt)
+                                  void submitPrompt()
                                 }}
                               >
                                 <ArrowUp />

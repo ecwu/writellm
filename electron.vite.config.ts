@@ -1,8 +1,52 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import type { Plugin } from 'vite'
 import { citationNetworkBoundary } from './scripts/citation-network-boundary'
+
+function pdfViewerAssets(): Plugin {
+  const require = createRequire(import.meta.url)
+  const packageRoot = resolve(require.resolve('pdfjs-dist/package.json'), '..')
+  const assets = new Map([
+    ['pdfjs/pdf.worker.mjs', resolve(packageRoot, 'build/pdf.worker.mjs')],
+    ['pdfjs/LICENSE', resolve(packageRoot, 'LICENSE')]
+  ])
+  for (const directory of ['cmaps', 'standard_fonts', 'wasm']) {
+    for (const name of readdirSync(resolve(packageRoot, directory))) {
+      if (
+        directory === 'wasm' &&
+        !name.endsWith('_nowasm_fallback.js') &&
+        !name.startsWith('LICENSE')
+      ) {
+        continue
+      }
+      assets.set(`pdfjs/${directory}/${name}`, resolve(packageRoot, directory, name))
+    }
+  }
+  return {
+    name: 'pdf-viewer-assets',
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const key = request.url?.split('?', 1)[0].slice(1) ?? ''
+        const file = assets.get(key)
+        if (!file) return next()
+        response.setHeader(
+          'Content-Type',
+          /\.m?js$/.test(file) ? 'text/javascript' : 'application/octet-stream'
+        )
+        response.end(readFileSync(file))
+      })
+    },
+    generateBundle() {
+      for (const [fileName, file] of assets) {
+        this.emitFile({ type: 'asset', fileName, source: readFileSync(file) })
+      }
+    }
+  }
+}
 
 export default defineConfig({
   main: {
@@ -50,6 +94,6 @@ export default defineConfig({
         '@renderer': resolve('src/renderer/src')
       }
     },
-    plugins: [react(), tailwindcss()]
+    plugins: [react(), tailwindcss(), pdfViewerAssets()]
   }
 })

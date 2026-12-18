@@ -4,9 +4,11 @@ import {
   AGENT_TOOL_CONTRACT_VERSION,
   type agentProposalToolNameSchema,
   generateImageArgsSchema,
+  generateV2ImageArgsSchema,
   modelSubmitBriefChangeArgsSchema,
   modelSubmitOutlineChangeArgsSchema,
   modelSubmitSectionChangeArgsSchema,
+  modelSubmitV2SectionChangeArgsSchema,
   modelSubmitWritingRulesChangeWithReviewArgsSchema,
   mutationProposalRecordSchema,
   submitChangeResultSchema
@@ -413,11 +415,30 @@ const readSectionTableArgsSchema = strictObject({
   rowOffset: z.number().int().nonnegative().default(0),
   rowLimit: z.number().int().min(1).max(20).default(20)
 })
+const readSectionSourceArgsSchema = strictObject({
+  sectionId: readSectionIdSchema,
+  view: z.literal('source'),
+  fragmentId: z.uuid(),
+  offset: z.number().int().nonnegative().default(0)
+})
+const readSectionDiagnosticsArgsSchema = strictObject({
+  sectionId: readSectionIdSchema,
+  view: z.literal('diagnostics')
+})
 export const readSectionArgsSchema = z.union([
   readSectionSummaryArgsSchema,
   readSectionCanonicalArgsSchema,
   readSectionFragmentArgsSchema,
   readSectionTableArgsSchema
+])
+export const readV2SectionArgsSchema = z.union([
+  readSectionSummaryArgsSchema,
+  readSectionSourceArgsSchema,
+  readSectionDiagnosticsArgsSchema
+])
+export const readSectionRequestArgsSchema = z.union([
+  readSectionArgsSchema,
+  readV2SectionArgsSchema
 ])
 
 export const searchKnowledgeArgsSchema = strictObject({
@@ -594,7 +615,27 @@ export const readSectionResultSchema = strictObject({
   table: readSectionTableSchema.nullable().default(null),
   missingBlockIds: z.array(z.string().min(1).max(256)).max(100),
   nextCursor: z.string().min(1).max(512).nullable(),
-  totalBlocks: z.number().int().nonnegative()
+  totalBlocks: z.number().int().nonnegative(),
+  v2: z
+    .discriminatedUnion('view', [
+      strictObject({ view: z.literal('summary') }),
+      strictObject({
+        view: z.literal('source'),
+        fragmentId: z.uuid(),
+        hash: z.hash('sha256'),
+        source: z.string().max(16_384),
+        offset: z.number().int().nonnegative(),
+        nextOffset: z.number().int().positive().nullable()
+      }),
+      strictObject({
+        view: z.literal('diagnostics'),
+        diagnostic: strictObject({
+          code: z.string().max(128),
+          line: z.number().int().nonnegative().optional()
+        }).nullable()
+      })
+    ])
+    .optional()
 })
 
 export const searchManuscriptResultSchema = strictObject({
@@ -756,7 +797,7 @@ export const agentToolRequestSchema = z
     strictObject({
       ...toolRequestBase,
       toolName: z.literal('read_section'),
-      args: readSectionArgsSchema
+      args: readSectionRequestArgsSchema
     }),
     strictObject({
       ...toolRequestBase,
@@ -846,12 +887,12 @@ export const agentToolRequestSchema = z
     strictObject({
       ...toolRequestBase,
       toolName: z.literal('submit_section_change'),
-      args: modelSubmitSectionChangeArgsSchema
+      args: z.union([modelSubmitV2SectionChangeArgsSchema, modelSubmitSectionChangeArgsSchema])
     }),
     strictObject({
       ...toolRequestBase,
       toolName: z.literal('generate_image'),
-      args: generateImageArgsSchema
+      args: z.union([generateImageArgsSchema, generateV2ImageArgsSchema])
     })
   ])
   .superRefine((request, context) => addByteIssue(request.args, AGENT_TOOL_ARGUMENT_BYTES, context))
@@ -1111,7 +1152,7 @@ export type AskUserResult = z.infer<typeof askUserResultSchema>
 export type ActivateToolGroupsArgs = z.infer<typeof activateToolGroupsArgsSchema>
 export type ActivateToolGroupsResult = z.infer<typeof activateToolGroupsResultSchema>
 export type GetWritingContextArgs = z.infer<typeof getWritingContextArgsSchema>
-export type ReadSectionArgs = z.infer<typeof readSectionArgsSchema>
+export type ReadSectionArgs = z.infer<typeof readSectionRequestArgsSchema>
 export type ReadOutlineArgs = z.infer<typeof readOutlineArgsSchema>
 export type SearchManuscriptArgs = z.infer<typeof searchManuscriptArgsSchema>
 export type InspectChangeArgs = z.infer<typeof inspectChangeArgsSchema>

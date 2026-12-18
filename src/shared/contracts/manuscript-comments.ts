@@ -26,6 +26,7 @@ const boundedText = z
 
 export const commentAnchorSegmentSchema = z
   .object({
+    // V2 stores a stable fragment ID in the existing anchor ID field.
     blockId: z.string().min(1).max(256),
     from: z.number().int().nonnegative(),
     to: z.number().int().positive()
@@ -126,17 +127,34 @@ export const readCommentInputSchema = z
   .object({ projectSessionId: projectSessionIdSchema, threadId: commentThreadIdSchema })
   .strict()
 
-export const createCommentInputSchema = z
-  .object({
-    projectSessionId: projectSessionIdSchema,
-    sectionId: sectionIdSchema,
-    revisionId: sectionRevisionIdSchema,
-    contentHash: contentHashSchema,
-    quote: z.string().min(1).max(COMMENT_QUOTE_MAX_LENGTH),
-    segments: z.array(commentAnchorSegmentSchema).min(1).max(100),
-    body: boundedText
-  })
-  .strict()
+const commentTargetShape = {
+  revisionId: sectionRevisionIdSchema,
+  quote: z.string().min(1).max(COMMENT_QUOTE_MAX_LENGTH)
+}
+
+const blockCommentTargetShape = {
+  ...commentTargetShape,
+  contentHash: contentHashSchema,
+  segments: z.array(commentAnchorSegmentSchema).min(1).max(100)
+}
+
+const fragmentCommentTargetShape = {
+  ...commentTargetShape,
+  fragmentId: z.uuid(),
+  from: z.number().int().nonnegative(),
+  to: z.number().int().positive()
+}
+
+const createCommentShape = {
+  projectSessionId: projectSessionIdSchema,
+  sectionId: sectionIdSchema,
+  body: boundedText
+}
+
+export const createCommentInputSchema = z.union([
+  z.strictObject({ ...createCommentShape, ...blockCommentTargetShape }),
+  z.strictObject({ ...createCommentShape, ...fragmentCommentTargetShape })
+])
 
 export const replyCommentInputSchema = z
   .object({
@@ -175,17 +193,16 @@ export const deleteCommentInputSchema = z
   })
   .strict()
 
-export const reanchorCommentInputSchema = z
-  .object({
-    projectSessionId: projectSessionIdSchema,
-    threadId: commentThreadIdSchema,
-    expectedVersion: z.number().int().positive(),
-    revisionId: sectionRevisionIdSchema,
-    contentHash: contentHashSchema,
-    quote: z.string().min(1).max(COMMENT_QUOTE_MAX_LENGTH),
-    segments: z.array(commentAnchorSegmentSchema).min(1).max(100)
-  })
-  .strict()
+const reanchorCommentShape = {
+  projectSessionId: projectSessionIdSchema,
+  threadId: commentThreadIdSchema,
+  expectedVersion: z.number().int().positive()
+}
+
+export const reanchorCommentInputSchema = z.union([
+  z.strictObject({ ...reanchorCommentShape, ...blockCommentTargetShape }),
+  z.strictObject({ ...reanchorCommentShape, ...fragmentCommentTargetShape })
+])
 
 export const delegateCommentsInputSchema = z
   .object({

@@ -60,4 +60,17 @@ describe('OnboardingFlow', () => {
     expect(html).toContain('Choose location &amp; create')
     expect(html).toContain('Open an existing project')
   })
+
+  it('offers the editor choice and omits V1 templates when V2 is selected', () => {
+    const html = renderToStaticMarkup(
+      <OnboardingFlow
+        {...baseProps}
+        manuscriptFormat='v2'
+        onManuscriptFormatChange={vi.fn()}
+        state={{ schemaVersion: 1, status: 'pending', step: 'project' }}
+      />
+    )
+    expect(html).toContain('Manuscript editor')
+    expect(html).not.toContain('Starting template')
+  })
 })

@@ -50,7 +50,11 @@ import {
   type WritingTaskView
 } from '../../../../shared/contracts/writing-task'
 import type { ChangeSetBatchResult } from '../../../../shared/contracts/agent-change-set'
-import { writingTaskDockSummary, writingTaskNeedsAttention } from './agent-panel-logic'
+import {
+  v2BodyMutation,
+  writingTaskDockSummary,
+  writingTaskNeedsAttention
+} from './agent-panel-logic'
 
 interface WritingTaskDraftStep {
   key: string
@@ -333,6 +337,7 @@ export function WritingTaskProgressDock(props: {
   busy: boolean
   onEdit(): void
   onResume(): Promise<void>
+  onReviewManuscriptProposal?(proposalId: string, sectionId: string): Promise<void>
   onBatch(input: {
     taskId: string
     proposalIds: string[]
@@ -479,6 +484,7 @@ export function WritingTaskProgressDock(props: {
               sectionTitles={props.sectionTitles}
               busy={props.busy}
               onBatch={props.onBatch}
+              onReviewManuscriptProposal={props.onReviewManuscriptProposal}
               onNavigate={(proposalId) => {
                 proposalNavigationRef.current = proposalId
                 setOpen(false)
@@ -543,6 +549,7 @@ function WritingTaskChangeSetPanel(props: {
     createCheckpoint: boolean
   }): Promise<ChangeSetBatchResult>
   onNavigate(proposalId: string): void
+  onReviewManuscriptProposal?(proposalId: string, sectionId: string): Promise<void>
   onOverlayOpenChange(open: boolean): void
 }): React.JSX.Element | null {
   const { resolvedTheme } = useTheme()
@@ -569,7 +576,9 @@ function WritingTaskChangeSetPanel(props: {
   if (changeSet.proposalCount === 0) return null
   const selectableIds = changeSet.groups.flatMap((group) =>
     group.entries.flatMap((entry) =>
-      entry.proposal.status === 'pending' ? [entry.proposal.proposalId] : []
+      entry.proposal.status === 'pending' && !v2BodyMutation(entry.proposal)
+        ? [entry.proposal.proposalId]
+        : []
     )
   )
   const selectedIds = selectableIds.filter((proposalId) => selected.has(proposalId))
@@ -687,6 +696,8 @@ function WritingTaskChangeSetPanel(props: {
               <h4 className='text-xs font-medium text-muted-foreground'>{group.label}</h4>
               {group.entries.map((entry) => {
                 const preview = entry.proposal.payload.preview
+                const manuscript =
+                  entry.proposal.status === 'pending' ? v2BodyMutation(entry.proposal) : undefined
                 return (
                   <Collapsible
                     key={entry.proposal.proposalId}
@@ -694,7 +705,7 @@ function WritingTaskChangeSetPanel(props: {
                     data-testid={`agent-change-set-proposal-${entry.proposal.proposalId}`}
                   >
                     <div className='flex min-w-0 items-start gap-2'>
-                      {entry.proposal.status === 'pending' ? (
+                      {entry.proposal.status === 'pending' && !manuscript ? (
                         <Checkbox
                           className='mt-0.5'
                           aria-label={`Select ${preview.summary}`}
@@ -729,9 +740,17 @@ function WritingTaskChangeSetPanel(props: {
                       <Button
                         variant='ghost'
                         size='sm'
-                        onClick={() => navigateToProposal(entry.reviewProposalId)}
+                        disabled={!!manuscript && props.busy}
+                        onClick={() => {
+                          if (manuscript && props.onReviewManuscriptProposal)
+                            void props.onReviewManuscriptProposal(
+                              entry.reviewProposalId,
+                              manuscript.sectionId
+                            )
+                          else navigateToProposal(entry.reviewProposalId)
+                        }}
                       >
-                        Review
+                        {manuscript ? 'Review in Manuscript' : 'Review'}
                       </Button>
                     </div>
                     <CollapsibleContent className='pt-3'>

@@ -6,7 +6,10 @@ import {
   type CommentAnchorSegment
 } from '../../shared/contracts/manuscript-comments'
 import type { BlockNoteDocument } from '../../shared/contracts/manuscript'
+import type { V2Fragment } from '../../shared/contracts/editor-v2'
+import type { V2Section } from '../editor-v2/types'
 import { decodeStoredSectionContent } from './content'
+import { TEX_SECTION_SCHEMA_VERSION } from './tex-section-content'
 
 /**
  * The editor stores positions as JavaScript string offsets.  Keep the mapper in
@@ -97,7 +100,26 @@ export function updateCommentAnchors(
   sectionId: string,
   options: { now?: string } = {}
 ): CommentAnchorUpdateResult {
-  const now = options.now ?? new Date().toISOString()
+  return reconcileAnchors(database, sectionId, options.now ?? new Date().toISOString())
+}
+
+export function updateV2CommentAnchors(
+  database: NativeDatabase,
+  before: V2Section,
+  after: V2Section
+): void {
+  if (!database.inTransaction || before.sectionId !== after.sectionId) {
+    throw new Error('V2 comment mapping requires a section revision transaction')
+  }
+  reconcileAnchors(database, after.sectionId, new Date().toISOString(), { before, after })
+}
+
+function reconcileAnchors(
+  database: NativeDatabase,
+  sectionId: string,
+  now: string,
+  v2?: { before: V2Section; after: V2Section }
+): CommentAnchorUpdateResult {
   const current = database
     .prepare(
       `SELECT r.section_revision_id, r.section_id, r.content_json,
@@ -108,7 +130,18 @@ export function updateCommentAnchors(
     )
     .get(sectionId) as SectionRevisionRow | undefined
 
-  if (current === undefined) {
+  if (
+    v2 !== undefined &&
+    (current?.content_schema_version !== TEX_SECTION_SCHEMA_VERSION ||
+      current.section_revision_id !== v2.after.revisionId)
+  ) {
+    throw new Error('V2 comments must be mapped after updating the section head')
+  }
+
+  if (
+    current === undefined ||
+    (current.content_schema_version === TEX_SECTION_SCHEMA_VERSION && v2 === undefined)
+  ) {
     return {
       sectionId,
       scanned: 0,
@@ -120,7 +153,9 @@ export function updateCommentAnchors(
     }
   }
 
-  const currentDocument = retainedDocument(current)
+  const currentDocument = v2 === undefined ? retainedDocument(current) : null
+  const mapFragments =
+    v2 === undefined ? undefined : fragmentMapper(v2.before.fragments, v2.after.fragments)
   const rows = database
     .prepare(
       `SELECT thread_id, section_id, version, anchor_status, quote, anchor_json,
@@ -183,10 +218,22 @@ export function updateCommentAnchors(
       ? undefined
       : (database
           .prepare(
-            `SELECT revision_id, content_hash, anchor_json, anchor_status
-             FROM manuscript_comment_anchor_history
-             WHERE thread_id = ? AND content_hash = ?
-             ORDER BY CASE WHEN revision_id = ? THEN 0 ELSE 1 END, revision_id
+            `SELECT h.revision_id, h.content_hash, h.anchor_json, h.anchor_status
+             FROM manuscript_comment_anchor_history h
+             JOIN section_revisions r ON r.section_revision_id = h.revision_id
+             WHERE h.thread_id = ? AND h.content_hash = ?
+             ${
+               v2 === undefined
+                 ? ''
+                 : `AND r.revision_number >= coalesce((
+                     SELECT relink.revision_number FROM manuscript_comment_events e
+                     JOIN section_revisions relink ON relink.section_revision_id = e.section_revision_id
+                     WHERE e.thread_id = h.thread_id AND e.type = 'anchor_rebased' AND e.actor = 'author'
+                     ORDER BY e.rowid DESC LIMIT 1
+                   ), 0)`
+             }
+             ORDER BY CASE WHEN h.revision_id = ? THEN 0 ELSE 1 END,
+               ${v2 === undefined ? 'h.revision_id' : 'r.revision_number DESC'}
              LIMIT 1`
           )
           .get(row.thread_id, current.content_hash, current.section_revision_id) as
@@ -205,22 +252,19 @@ export function updateCommentAnchors(
       nextStatus = targetHistory.anchor_status
       restored = !sameRevision && targetHistory.revision_id !== sourceRevisionId
     } else if (!sameRevision) {
-      const sourceDocument = retainedDocument(source)
-      if (sourceDocument !== null && currentDocument !== null && sourceHash !== undefined) {
-        const sourceSegments = parseSegments(sourceAnchorJson)
-        const mapped =
-          sourceAnchorStatus === 'attached'
-            ? mapAnchor(sourceDocument, currentDocument, sourceSegments)
-            : null
-        if (mapped !== null) {
-          nextAnchorJson = JSON.stringify(mapped)
-          nextStatus = 'attached'
-        } else {
-          nextStatus = 'orphaned'
+      let mapped: CommentAnchorSegment[] | null = null
+      if (sourceAnchorStatus === 'attached' && sourceHash !== undefined) {
+        if (v2 !== undefined && sourceRevisionId === v2.before.revisionId) {
+          mapped = mapFragments?.(parseSegments(sourceAnchorJson)) ?? null
+        } else if (currentDocument !== null) {
+          const sourceDocument = retainedDocument(source)
+          if (sourceDocument !== null) {
+            mapped = mapAnchor(sourceDocument, currentDocument, parseSegments(sourceAnchorJson))
+          }
         }
-      } else {
-        nextStatus = 'orphaned'
       }
+      if (mapped !== null) nextAnchorJson = JSON.stringify(mapped)
+      nextStatus = mapped === null ? 'orphaned' : 'attached'
     }
 
     result.historyRows += insertHistory(
@@ -278,7 +322,13 @@ export function updateCommentAnchors(
 }
 
 function retainedDocument(row: SectionRevisionRow | undefined): BlockNoteDocument | null {
-  if (row === undefined || Number(row.content_body_retained) !== 1) return null
+  if (
+    row === undefined ||
+    row.content_schema_version === TEX_SECTION_SCHEMA_VERSION ||
+    row.content_body_retained !== 1
+  ) {
+    return null
+  }
   return decodeStoredSectionContent(row.content_json, row.content_schema_version, row.section_id)
 }
 
@@ -355,86 +405,152 @@ function mapAnchor(
   newDocument: BlockNoteDocument,
   segments: CommentAnchorSegment[]
 ): CommentAnchorSegment[] | null {
-  const oldBlocks = blockSnapshots(oldDocument)
-  const newBlocks = blockSnapshots(newDocument)
+  return anchorMapper(blockSnapshots(oldDocument), blockSnapshots(newDocument))(segments)
+}
+
+function fragmentMapper(before: V2Fragment[], after: V2Fragment[]) {
+  const snapshots = (fragments: V2Fragment[]) =>
+    fragments.map(({ fragmentId, source }, order) => ({ id: fragmentId, text: source, order }))
+  return anchorMapper(snapshots(before), snapshots(after), true)
+}
+
+function anchorMapper(oldBlocks: BlockSnapshot[], newBlocks: BlockSnapshot[], v2 = false) {
+  const oldById = new Map(oldBlocks.map((block) => [block.id, block]))
   const newById = new Map(newBlocks.map((block) => [block.id, block]))
-  const relations = buildBlockRelations(oldBlocks, newBlocks)
-  const mapped: CommentAnchorSegment[] = []
+  const relations = v2
+    ? new Map<string, BlockRelation>()
+    : buildBlockRelations(oldBlocks, newBlocks)
+  const inspected = new Set<string>()
+  return (segments: CommentAnchorSegment[]): CommentAnchorSegment[] | null => {
+    const mapped: CommentAnchorSegment[] = []
 
-  for (const segment of segments) {
-    const relation = relations.get(segment.blockId)
-    if (relation === undefined) return null
-    const oldBlock = oldBlocks.find((block) => block.id === segment.blockId)
-    if (oldBlock === undefined || segment.to > oldBlock.text.length) return null
-
-    let mappedForSegment = 0
-    if (relation.exact) {
-      for (const target of relation.targets) {
-        const from = Math.max(segment.from, target.oldFrom)
-        const to = Math.min(segment.to, target.oldTo)
-        if (from >= to) continue
-        mapped.push({
-          blockId: target.blockId,
-          from: target.newFrom + (from - target.oldFrom),
-          to: target.newFrom + (to - target.oldFrom)
-        })
-        mappedForSegment += 1
+    for (const segment of segments) {
+      const oldBlock = oldById.get(segment.blockId)
+      if (oldBlock === undefined || segment.to > oldBlock.text.length) return null
+      const stable = newById.get(segment.blockId)
+      if (v2 && stable?.text === oldBlock.text) {
+        mapped.push(segment)
+        continue
       }
-      if (mappedForSegment === 0) return null
-      continue
+      if (v2 && !inspected.has(segment.blockId)) {
+        inspected.add(segment.blockId)
+        const relation = buildBlockRelations(oldBlocks, newBlocks, [oldBlock], true).get(
+          oldBlock.id
+        )
+        if (relation !== undefined) relations.set(oldBlock.id, relation)
+      }
+      const relation = relations.get(segment.blockId)
+      if (relation === undefined) return null
+
+      let mappedForSegment = 0
+      if (relation.exact) {
+        for (const target of relation.targets) {
+          const from = Math.max(segment.from, target.oldFrom)
+          const to = Math.min(segment.to, target.oldTo)
+          if (from >= to) continue
+          mapped.push({
+            blockId: target.blockId,
+            from: target.newFrom + (from - target.oldFrom),
+            to: target.newFrom + (to - target.oldFrom)
+          })
+          mappedForSegment += 1
+        }
+        if (mappedForSegment === 0) return null
+        continue
+      }
+
+      if (relation.targets.length !== 1) return null
+      const target = relation.targets[0]
+      if (target === undefined || target.blockId !== segment.blockId) return null
+      const newBlock = newById.get(target.blockId)
+      if (newBlock === undefined) return null
+      const mappedRange = mapTextRange(oldBlock.text, newBlock.text, segment.from, segment.to)
+      if (mappedRange === null) return null
+      if (v2 && !hasUniqueRange(oldBlock.text, newBlock.text, segment, mappedRange)) return null
+      mapped.push({ blockId: target.blockId, ...mappedRange })
+      mappedForSegment += 1
     }
 
-    if (relation.targets.length !== 1) return null
-    const target = relation.targets[0]
-    if (target === undefined || target.blockId !== segment.blockId) return null
-    const newBlock = newById.get(target.blockId)
-    if (newBlock === undefined) return null
-    const mappedRange = mapTextRange(oldBlock.text, newBlock.text, segment.from, segment.to)
-    if (mappedRange === null) return null
-    mapped.push({ blockId: target.blockId, ...mappedRange })
-    mappedForSegment += 1
-  }
-
-  if (mapped.length === 0) return null
-  mapped.sort((left, right) => {
-    const leftOrder =
-      newBlocks.find((block) => block.id === left.blockId)?.order ?? Number.MAX_SAFE_INTEGER
-    const rightOrder =
-      newBlocks.find((block) => block.id === right.blockId)?.order ?? Number.MAX_SAFE_INTEGER
-    return leftOrder - rightOrder || left.from - right.from
-  })
-  for (const segment of mapped) {
-    const block = newById.get(segment.blockId)
-    if (
-      block === undefined ||
-      segment.from < 0 ||
-      segment.to <= segment.from ||
-      segment.to > block.text.length
-    ) {
-      return null
+    if (mapped.length === 0 || (v2 && mapped.length > 100)) return null
+    mapped.sort((left, right) => {
+      const leftOrder = newById.get(left.blockId)?.order ?? Number.MAX_SAFE_INTEGER
+      const rightOrder = newById.get(right.blockId)?.order ?? Number.MAX_SAFE_INTEGER
+      return leftOrder - rightOrder || left.from - right.from
+    })
+    for (const segment of mapped) {
+      const block = newById.get(segment.blockId)
+      if (
+        block === undefined ||
+        segment.from < 0 ||
+        segment.to <= segment.from ||
+        segment.to > block.text.length ||
+        (v2 &&
+          (splitsSurrogatePair(block.text, segment.from) ||
+            splitsSurrogatePair(block.text, segment.to)))
+      ) {
+        return null
+      }
     }
+    return mapped
   }
-  return mapped
+}
+
+export function splitsSurrogatePair(source: string, offset: number): boolean {
+  const left = source.charCodeAt(offset - 1)
+  const right = source.charCodeAt(offset)
+  return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff
+}
+
+function hasUniqueRange(
+  before: string,
+  after: string,
+  original: { from: number; to: number },
+  mapped: { from: number; to: number }
+): boolean {
+  // Compare alignments from both directions to catch ambiguous edit boundaries.
+  const reverseUnits = (value: string) => value.split('').reverse().join('')
+  const reverse = mapTextRange(
+    reverseUnits(before),
+    reverseUnits(after),
+    before.length - original.to,
+    before.length - original.from
+  )
+  return reverse?.from === after.length - mapped.to && reverse.to === after.length - mapped.from
 }
 
 function buildBlockRelations(
   oldBlocks: BlockSnapshot[],
-  newBlocks: BlockSnapshot[]
+  newBlocks: BlockSnapshot[],
+  candidatesToMap = oldBlocks,
+  v2 = false
 ): Map<string, BlockRelation> {
   const relations = new Map<string, BlockRelation>()
   const newById = new Map(newBlocks.map((block) => [block.id, block]))
+  const oldById = v2 ? new Map(oldBlocks.map((block) => [block.id, block])) : undefined
 
-  for (const oldBlock of oldBlocks) {
+  for (const oldBlock of candidatesToMap) {
     const stable = newById.get(oldBlock.id)
     // A block split into several new IDs is provable only when their complete
     // concatenation matches the old canonical block text. Prefer windows that
     // retain the stable ID, which also handles a normal editor split.
-    const splitCandidates = exactSplitCandidates(oldBlock, newBlocks, stable?.id)
+    if (v2 && stable === undefined && newBlocks.some((block) => block.text === oldBlock.text)) {
+      continue
+    }
+    const splitCandidates = exactSplitCandidates(oldBlock, newBlocks, stable?.id).filter(
+      ({ targets }) =>
+        !v2 || targets.every(({ blockId }) => !oldById?.has(blockId) || blockId === stable?.id)
+    )
 
     // A block merge is the inverse relation: a new block is exactly the
     // concatenation of a contiguous old window. Add the target slice for this
     // old block so each selected range can move into the merged block.
-    const mergeCandidates = exactMergeCandidates(oldBlock, oldBlocks, newBlocks, stable?.id)
+    const mergeCandidates = exactMergeCandidates(
+      oldBlock,
+      oldBlocks,
+      newBlocks,
+      stable?.id,
+      v2 ? { oldById, newById } : undefined
+    )
 
     const candidates = [...splitCandidates, ...mergeCandidates]
     if (candidates.length === 0 && stable !== undefined) {
@@ -499,12 +615,14 @@ function exactMergeCandidates(
   oldBlock: BlockSnapshot,
   oldBlocks: BlockSnapshot[],
   newBlocks: BlockSnapshot[],
-  stableId: string | undefined
+  stableId: string | undefined,
+  fragmentIds?: { oldById?: Map<string, BlockSnapshot>; newById: Map<string, BlockSnapshot> }
 ): BlockRelation[] {
   const oldIndex = oldBlock.order
   const candidates: BlockRelation[] = []
   for (const newBlock of newBlocks) {
     if (stableId !== undefined && newBlock.id !== stableId) continue
+    if (fragmentIds?.oldById?.has(newBlock.id) && newBlock.id !== stableId) continue
     for (let start = Math.max(0, oldIndex - MAX_BLOCK_WINDOW + 1); start <= oldIndex; start += 1) {
       let joined = ''
       for (let end = start; end < Math.min(oldBlocks.length, start + MAX_BLOCK_WINDOW); end += 1) {
@@ -516,6 +634,11 @@ function exactMergeCandidates(
         if (end === start) continue
         const window = oldBlocks.slice(start, end + 1)
         if (!window.some((candidate) => candidate.id === oldBlock.id)) continue
+        if (
+          fragmentIds !== undefined &&
+          window.some(({ id }) => id !== newBlock.id && fragmentIds.newById.has(id))
+        )
+          continue
         let newOffset = 0
         const target = window
           .map((candidate) => {

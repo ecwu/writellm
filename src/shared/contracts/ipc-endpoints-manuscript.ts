@@ -1,6 +1,9 @@
+import { projectSessionInputSchema } from './projects'
+import { manuscriptLayoutSchema } from './manuscript-layout'
 import { z } from 'zod'
 import { IPC_CHANNELS } from './channels'
 import {
+  sectionIdSchema,
   createSectionRequestSchema,
   deleteSectionRequestSchema,
   manuscriptAssemblySchema,
@@ -52,6 +55,30 @@ const undefinedOutput = z.undefined()
 
 /** Typed manuscript, search, replacement, and comments IPC boundaries. */
 export const manuscriptIpcEndpoints = {
+  getLayout: defineIpcEndpoint({
+    channel: IPC_CHANNELS.manuscriptGetLayout,
+    input: projectSessionInputSchema,
+    output: manuscriptLayoutSchema,
+    session: 'active'
+  }),
+  updateLayout: defineIpcEndpoint({
+    channel: IPC_CHANNELS.manuscriptUpdateLayout,
+    input: projectSessionInputSchema.extend({ layout: manuscriptLayoutSchema }).strict(),
+    output: manuscriptLayoutSchema,
+    session: 'mutation'
+  }),
+  copySection: defineIpcEndpoint({
+    channel: IPC_CHANNELS.manuscriptCopySection,
+    input: projectSessionInputSchema
+      .extend({
+        sectionId: sectionIdSchema,
+        format: z.enum(['plain', 'markdown', 'latex']),
+        includeDraft: z.boolean().optional()
+      })
+      .strict(),
+    output: z.strictObject({ text: z.string(), source: z.enum(['accepted', 'draft']) }),
+    session: 'active'
+  }),
   workspace: defineIpcEndpoint({
     channel: IPC_CHANNELS.manuscriptGetWorkspace,
     input: manuscriptWorkspaceInputSchema,

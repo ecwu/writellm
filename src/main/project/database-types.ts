@@ -1,6 +1,8 @@
 export interface ProjectMetaTable {
   singleton_id: number
   project_id: string
+  manuscript_layout_json: Generated<string | null>
+  manuscript_format: Generated<'v1' | 'v2'>
   created_at: string
   updated_at: string
 }
@@ -81,6 +83,16 @@ export interface SectionMaterializationTable {
   byte_size: number
   envelope_schema_version: number
   materialized_at: string
+}
+
+export interface SectionDraftTable {
+  section_id: string
+  base_revision_id: string
+  generation: number
+  content: string
+  digest: string
+  created_at: string
+  updated_at: string
 }
 
 export interface FileRecordTable {
@@ -667,6 +679,7 @@ export interface ProjectDatabaseSchema {
   manuscript_briefs: ManuscriptBriefTable
   sections: SectionTable
   section_revisions: SectionRevisionTable
+  section_drafts: SectionDraftTable
   section_materializations: SectionMaterializationTable
   file_records: FileRecordTable
   knowledge_items: KnowledgeItemTable

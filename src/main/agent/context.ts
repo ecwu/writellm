@@ -10,6 +10,7 @@ import type { ManuscriptService } from '../manuscript/manuscript-service'
 import { buildAgentPolicy } from './prompts/agent-policy'
 import { formatAgentSystemPrompt } from './prompts/system-prompt'
 import { readWritingRules } from '../../shared/contracts/writing-rules'
+import type { V2Section } from '../editor-v2/types'
 
 const MAX_CONTEXT_OUTLINE_SECTIONS = 200
 const MAX_SYSTEM_OUTLINE_SECTIONS = 80
@@ -35,6 +36,7 @@ export interface WritingSnapshot {
   observedAt: string
   workspace: ReturnType<ManuscriptService['getWorkspace']>
   sectionContents: ReadonlyMap<string, ReturnType<ManuscriptService['getRevision']>['content']>
+  v2Sections?: ReadonlyMap<string, V2Section>
   editorContext: AgentEditorContext
 }
 
@@ -42,6 +44,17 @@ export class AgentContextBuilder {
   constructor(private readonly manuscript: ManuscriptService) {}
 
   capture(snapshotId: string, editorContext: AgentEditorContext): WritingSnapshot {
+    const v2 = this.manuscript.captureV2AgentSnapshot?.()
+    if (v2 !== undefined) {
+      return {
+        snapshotId,
+        observedAt: new Date().toISOString(),
+        workspace: v2.workspace,
+        sectionContents: new Map(),
+        v2Sections: new Map(v2.sections.map((section) => [section.revisionId, section])),
+        editorContext
+      }
+    }
     const assembly = this.manuscript.assemble()
     const workspace: ReturnType<ManuscriptService['getWorkspace']> = {
       ...assembly,
@@ -146,7 +159,10 @@ export class AgentContextBuilder {
         writingContext.outlineTruncated ||
         writingContext.outline.length > MAX_SYSTEM_OUTLINE_SECTIONS
     }
-    const policy = buildAgentPolicy(input.interactionMode ?? 'write')
+    const policy = buildAgentPolicy(
+      input.interactionMode ?? 'write',
+      snapshot.v2Sections === undefined ? 'v1' : 'v2'
+    )
     const writingRules = readWritingRules(snapshot.workspace.brief.extensible).rules.filter(
       (rule) => rule.active
     )
@@ -228,7 +244,7 @@ function toBriefSummary(brief: ReturnType<ManuscriptService['getBrief']>) {
   }
 }
 
-function toSectionSummary(
+export function toSectionSummary(
   entry: ReturnType<ManuscriptService['getWorkspace']>['sections'][number]
 ) {
   return {

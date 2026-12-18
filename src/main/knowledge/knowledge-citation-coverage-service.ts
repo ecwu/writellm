@@ -11,6 +11,7 @@ import {
   normalizeCitationTitle
 } from '../../shared/readable-citation'
 import type { ManuscriptService } from '../manuscript/manuscript-service'
+import { buildV2ReferenceIndex } from '../manuscript/tex-section-content'
 import type { ReferenceLibraryService } from '../references/reference-library-service'
 import type { ProjectIndexService } from '../search/index-service'
 import type { ReferenceItem } from '../../shared/contracts/references'
@@ -27,7 +28,8 @@ const cursorSchema = z
 export class KnowledgeCitationCoverageService {
   constructor(
     private readonly options: {
-      manuscript: Pick<ManuscriptService, 'assemble'>
+      manuscript: Pick<ManuscriptService, 'assemble'> &
+        Partial<Pick<ManuscriptService, 'captureV2AgentSnapshot'>>
       projectIndex: Pick<ProjectIndexService, 'currentIndexedSources'>
       references: Pick<ReferenceLibraryService, 'list'>
     }
@@ -58,8 +60,13 @@ export class KnowledgeCitationCoverageService {
     }
 
     signal.throwIfAborted()
-    const assembly = this.options.manuscript.assemble()
-    const references = buildManuscriptReferenceIndex(assembly)
+    const capture = this.options.manuscript.captureV2AgentSnapshot?.()
+    const { assembly, references } = capture
+      ? {
+          assembly: capture.workspace,
+          references: buildV2ReferenceIndex(capture.workspace.outlineVersion, capture.sections)
+        }
+      : legacyCoverage(this.options.manuscript.assemble())
     const referenceItems = this.options.references.list()
     const snapshotId = fingerprint(indexed.generationId, assembly, referenceItems)
     const coverage = matchCoverage(indexed.sources, references.entries, referenceItems)
@@ -99,7 +106,8 @@ export class KnowledgeCitationCoverageService {
     if (
       fingerprint(
         indexed.generationId,
-        this.options.manuscript.assemble(),
+        this.options.manuscript.captureV2AgentSnapshot?.()?.workspace ??
+          this.options.manuscript.assemble(),
         this.options.references.list()
       ) !== snapshotId
     ) {
@@ -261,9 +269,13 @@ function filterItems(
   )
 }
 
+function legacyCoverage(assembly: ReturnType<ManuscriptService['assemble']>) {
+  return { assembly, references: buildManuscriptReferenceIndex(assembly) }
+}
+
 function fingerprint(
   generationId: string,
-  assembly: ReturnType<ManuscriptService['assemble']>,
+  assembly: ReturnType<ManuscriptService['getWorkspace']>,
   references: readonly ReferenceItem[]
 ): string {
   return sha256(

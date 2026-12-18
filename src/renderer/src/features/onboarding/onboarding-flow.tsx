@@ -48,6 +48,8 @@ interface OnboardingFlowProps {
   projectNameError: string | null
   projectTemplates: ProjectTemplateSummary[]
   selectedTemplateId: string
+  manuscriptFormat?: 'v1' | 'v2'
+  onManuscriptFormatChange?(format: 'v1' | 'v2'): void
   creatingProject: boolean
   onStateChange: (state: OnboardingState) => Promise<void>
   onProjectNameChange: (name: string) => void
@@ -418,6 +420,8 @@ function ProjectStep(props: OnboardingFlowProps): React.JSX.Element {
             projectNameError={props.projectNameError}
             projectTemplates={props.projectTemplates}
             selectedTemplateId={props.selectedTemplateId}
+            manuscriptFormat={props.manuscriptFormat}
+            onManuscriptFormatChange={props.onManuscriptFormatChange}
             autoFocus
             onProjectNameChange={props.onProjectNameChange}
             onTemplateChange={props.onTemplateChange}

@@ -116,9 +116,53 @@ describe('project clone', () => {
     fixture.database.close()
   })
 
+  it('preserves V2 format and accepted revision IDs in an ordinary clone', async () => {
+    const fixture = await sourceFixture('LaTeX', 'v2')
+    try {
+      const current = fixture.database.read((db) =>
+        db
+          .prepare(
+            'SELECT section_revision_id, content_hash, content_schema_version FROM section_revisions'
+          )
+          .get()
+      )
+      const destination = join(fixture.parent, 'LaTeX copy.writellm')
+      await clone(fixture, destination)
+      const manifest = await readProjectManifest(destination)
+      expect(manifest.manuscriptFormat).toBe('v2')
+      const database = await openProjectDatabase({
+        projectRoot: destination,
+        manifest,
+        applicationVersion: 'clone-test',
+        log
+      })
+      try {
+        expect(
+          database.read((db) =>
+            db
+              .prepare(
+                'SELECT section_revision_id, content_hash, content_schema_version FROM section_revisions'
+              )
+              .get()
+          )
+        ).toEqual(current)
+      } finally {
+        database.close()
+      }
+    } finally {
+      fixture.database.close()
+    }
+  })
+
   it('fails closed for links, cancellation, ENOSPC, and an incomplete identity rewrite list', async () => {
     const linked = await sourceFixture('Linked')
-    await symlink(join(linked.parent, 'outside'), join(linked.root, 'linked-file'))
+    const outside = join(linked.parent, 'outside')
+    await mkdir(outside)
+    await symlink(
+      outside,
+      join(linked.root, 'linked-directory'),
+      process.platform === 'win32' ? 'junction' : 'dir'
+    )
     await expect(clone(linked, join(linked.parent, 'linked-clone.writellm'))).rejects.toThrow(
       'Project clone failed'
     )
@@ -168,7 +212,10 @@ describe('project clone', () => {
   })
 })
 
-async function sourceFixture(name: string): Promise<{
+async function sourceFixture(
+  name: string,
+  manuscriptFormat?: 'v2'
+): Promise<{
   parent: string
   root: string
   manifest: ProjectManifest
@@ -180,7 +227,8 @@ async function sourceFixture(name: string): Promise<{
   await mkdir(root)
   const manifest = createProjectManifest({
     projectId: '019d0000-0000-7000-8000-000000000300',
-    createdAt: '2026-08-13T04:00:00.000Z'
+    createdAt: '2026-08-13T04:00:00.000Z',
+    manuscriptFormat
   })
   await writeProjectManifest(root, manifest)
   const database = await initializeProjectDatabase({

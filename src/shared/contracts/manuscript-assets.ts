@@ -14,6 +14,7 @@ export const manuscriptAssetAvailabilitySchema = z.enum(['available', 'missing',
 export const manuscriptAssetProtectionReasonSchema = z.enum([
   'current_revision',
   'retained_history',
+  'retained_draft',
   'retained_proposal',
   'candidate_lineage'
 ])
@@ -119,7 +120,7 @@ export const deleteManuscriptAssetResultSchema = z.discriminatedUnion('outcome',
     .object({
       outcome: z.literal('protected'),
       assetId: manuscriptAssetIdSchema,
-      reasons: z.array(manuscriptAssetProtectionReasonSchema).min(1).max(4)
+      reasons: z.array(manuscriptAssetProtectionReasonSchema).min(1).max(5)
     })
     .strict(),
   z.object({ outcome: z.literal('pending'), assetId: manuscriptAssetIdSchema }).strict()

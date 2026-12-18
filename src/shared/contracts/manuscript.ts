@@ -772,7 +772,12 @@ export const sectionRevisionSchema = z
   })
   .strict()
 
-export const sectionRevisionSummarySchema = sectionRevisionSchema.omit({ content: true }).strict()
+export const sectionRevisionSummarySchema = sectionRevisionSchema
+  .omit({ content: true })
+  .extend({
+    contentSchemaVersion: sectionRevisionSchema.shape.contentSchemaVersion.or(z.literal(6))
+  })
+  .strict()
 export const currentSectionRevisionSchema = sectionRevisionSchema.refine(
   (revision) =>
     revision.countAlgorithmVersion === SECTION_COUNT_ALGORITHM_VERSION &&
@@ -782,7 +787,8 @@ export const currentSectionRevisionSchema = sectionRevisionSchema.refine(
 export const currentSectionRevisionSummarySchema = sectionRevisionSummarySchema.refine(
   (revision) =>
     revision.countAlgorithmVersion === SECTION_COUNT_ALGORITHM_VERSION &&
-    revision.contentSchemaVersion === SECTION_CONTENT_SCHEMA_VERSION,
+    (revision.contentSchemaVersion === SECTION_CONTENT_SCHEMA_VERSION ||
+      revision.contentSchemaVersion === 6),
   'Current section revision must use the active content and count schemas'
 )
 

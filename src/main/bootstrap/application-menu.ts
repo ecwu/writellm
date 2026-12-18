@@ -6,6 +6,7 @@ import {
   layoutPages,
   layoutTools,
   menuActions,
+  menuActionLabel,
   menuActionVisible,
   menuCommandEnabled,
   menuCommandEventSchema,
@@ -108,7 +109,6 @@ export class ApplicationMenu {
         !input.meta ||
         input.control ||
         input.alt ||
-        input.shift ||
         input.isComposing
       )
         return
@@ -120,7 +120,8 @@ export class ApplicationMenu {
         ',': 'onOpenSettings',
         q: 'onQuit'
       }
-      const action = shortcuts[input.key.toLowerCase()]
+      const key = input.key.toLowerCase()
+      const action = input.shift ? (key === 'e' ? 'onExport' : undefined) : shortcuts[key]
       if (!action) return
       event.preventDefault()
       if (!input.isAutoRepeat) this.dispatch({ kind: 'action', action })
@@ -236,7 +237,7 @@ export class ApplicationMenu {
         { kind: 'action', action: id },
         id === 'onOpenVersionHistory' && state?.versionHistoryState === 'damaged'
           ? 'Version history unavailable…'
-          : definition.label,
+          : menuActionLabel(id, state?.manuscriptFormat),
         'accelerator' in definition ? definition.accelerator : undefined
       )
     }

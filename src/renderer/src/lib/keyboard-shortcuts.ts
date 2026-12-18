@@ -22,6 +22,13 @@ export const applicationShortcuts = {
     context: 'Active project',
     group: 'Application'
   },
+  export: {
+    key: 'e',
+    shift: true,
+    action: 'Export manuscript',
+    context: 'Active project',
+    group: 'Application'
+  },
   settings: { key: ',', action: 'Open Settings', context: 'Anywhere', group: 'Application' },
   find: { key: 'f', action: 'Find in manuscript', context: 'Active project', group: 'Application' },
   quickActions: {

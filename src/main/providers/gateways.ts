@@ -29,6 +29,7 @@ import type { ProviderConfig } from '../../shared/contracts/providers'
 import type { AgentThinkingLevel } from '../../shared/contracts/providers'
 import type { AcpAgentId, AcpModelSelection } from '../../shared/contracts/acp-harness'
 import type { AgentQuickActionId } from '../../shared/contracts/agent-quick-actions'
+import type { ManuscriptFormat } from '../../shared/contracts/projects'
 
 type WithoutRequestId<T> = T extends unknown ? Omit<T, 'requestId'> : never
 
@@ -83,6 +84,7 @@ export interface AgentSessionRunInput {
   maxOutputTokens: number
   modelLimits?: AgentModelLimits
   toolProfile?: AgentToolProfile
+  manuscriptFormat?: ManuscriptFormat
   interactionMode?: AgentInteractionMode
   activeToolGroups?: WritingToolGroup[]
   runtimeMessageBudgetTokens?: number

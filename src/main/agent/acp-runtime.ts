@@ -419,6 +419,7 @@ export class AcpAgentSessionRuntime implements AgentSessionRuntime {
     }
 
     const promptOnlyDraft =
+      input.manuscriptFormat !== 'v2' &&
       delegation.quickAction !== undefined &&
       supportsAcpQuickActionDraft(delegation.quickAction.action)
 
@@ -762,7 +763,8 @@ function modelTools(input: AgentSessionRunInput): AcpModelToolSpec[] {
   return agentModelVisibleToolSpecs(
     input.toolProfile ?? 'writing',
     input.activeToolGroups ?? [],
-    input.interactionMode ?? 'write'
+    input.interactionMode ?? 'write',
+    input.manuscriptFormat
   ).map((tool) => ({
     name: tool.name,
     description: tool.description,

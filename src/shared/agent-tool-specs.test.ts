@@ -67,4 +67,20 @@ describe('Agent interaction ModePolicy', () => {
       agentModelVisibleToolSpecs('notebook_knowledge', ['section'], 'ask').map((tool) => tool.name)
     ).toEqual(['search_knowledge', 'read_citations'])
   })
+
+  it('advertises LaTeX schemas within the existing interaction and group limits', () => {
+    const tools = agentModelVisibleToolSpecs('writing', ['section', 'image'], 'write', 'v2')
+    const byName = new Map(tools.map((tool) => [tool.name, tool.parameters]))
+    expect(byName.get('read_section')?.['properties']).toHaveProperty('fragmentId')
+    expect(byName.get('submit_section_change')?.['required']).toContain('baseRevisionId')
+    expect(byName.get('generate_image')?.['required']).toContain('baseRevisionId')
+    expect(
+      agentModelVisibleToolSpecs('writing', ['section', 'image'], 'ask', 'v2').map(
+        ({ name }) => name
+      )
+    ).toEqual(names('ask'))
+    expect(
+      agentModelVisibleToolSpecs('writing', [], 'write', 'v2').map(({ name }) => name)
+    ).not.toContain('submit_section_change')
+  })
 })

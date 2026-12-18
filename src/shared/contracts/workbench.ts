@@ -12,7 +12,7 @@ export const workbenchToolSchema = z.enum([
 export type WorkbenchTool = z.infer<typeof workbenchToolSchema>
 export const workbenchContentSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('section'), sectionId: z.uuid() }).strict(),
-  z.object({ kind: z.enum(['knowledge', 'preview', 'assets', 'checks']) }).strict()
+  z.object({ kind: z.enum(['knowledge', 'assets', 'checks']) }).strict()
 ])
 export type WorkbenchContent = z.infer<typeof workbenchContentSchema>
 const toolPanelId = z.union([workbenchToolSchema, z.literal('content')])
@@ -88,11 +88,26 @@ export const workbenchGridSchema = z
 export const workbenchLayoutSchema = z
   .object({
     version: z.literal(1),
-    tabs: z.array(workbenchContentSchema).max(500),
+    tabs: z
+      .array(z.union([workbenchContentSchema, z.strictObject({ kind: z.literal('preview') })]))
+      .max(500),
     activeTabId: z.string().max(100).nullable(),
     tools: workbenchGridSchema.nullable()
   })
   .strict()
+  .transform((value) => {
+    const tabs = value.tabs.filter((tab): tab is WorkbenchContent => tab.kind !== 'preview')
+    return {
+      ...value,
+      tabs,
+      activeTabId:
+        value.activeTabId === 'preview' && tabs.length !== value.tabs.length
+          ? tabs[0]
+            ? contentTabId(tabs[0])
+            : null
+          : value.activeTabId
+    }
+  })
   .superRefine((value, ctx) => {
     const ids = value.tabs.map(contentTabId)
     if (

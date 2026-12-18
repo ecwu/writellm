@@ -1,13 +1,7 @@
-import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { ManuscriptBrief, Section } from '../../../../shared/contracts/manuscript'
 import { briefTextFields } from './brief-fields'
-import {
-  briefPreviewGroups,
-  MetadataPreview,
-  outlinePreviewGroups,
-  previewGroupsToText
-} from './metadata-preview'
+import { briefPreviewGroups, outlinePreviewGroups, previewGroupsToText } from './metadata-preview'
 
 const brief = Object.fromEntries(
   briefTextFields.map(({ key }) => [key, ''])
@@ -21,7 +15,7 @@ const section = (
   status: Section['status'] = 'planned'
 ): Section => ({ sectionId, parentSectionId, position, title, objective, status }) as Section
 
-describe('metadata preview', () => {
+describe('Brief and outline copy', () => {
   it('includes all ten fields in form order, excluding internal metadata and extensions', () => {
     const groups = briefPreviewGroups({
       ...brief,
@@ -43,11 +37,8 @@ describe('metadata preview', () => {
     expect(previewGroupsToText(groups)).toContain('Title:\n中文 title\n\nPurpose:\n')
     expect(previewGroupsToText(groups)).not.toContain('hidden')
   })
-  it('keeps empty field labels in copied text but only displays the empty placeholder', () => {
+  it('keeps empty field labels in copied text', () => {
     const groups = briefPreviewGroups(brief)
-    expect(
-      renderToStaticMarkup(<MetadataPreview groups={groups} />).match(/Not specified/g)
-    ).toHaveLength(10)
     expect(previewGroupsToText(groups)).not.toContain('Not specified')
     expect(previewGroupsToText(groups)).toContain('Purpose:\n\n\nTopic and coverage:')
   })
@@ -55,10 +46,6 @@ describe('metadata preview', () => {
     const value = `中文\n  **literal** <script>alert(1)</script>\n${'x'.repeat(32_000)}`
     const groups = briefPreviewGroups({ ...brief, description: value })
     expect(previewGroupsToText(groups)).toContain(value)
-    const html = renderToStaticMarkup(<MetadataPreview groups={groups} />)
-    expect(html).toContain('&lt;script&gt;')
-    expect(html).not.toContain('<script>')
-    expect(html).toContain('x'.repeat(32_000))
   })
   it('sorts siblings, numbers complete nested outlines and includes goals and status', () => {
     const groups = outlinePreviewGroups([

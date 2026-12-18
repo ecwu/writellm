@@ -11,7 +11,6 @@ import {
   BookOpen,
   Bot,
   FileArchive,
-  FileOutput,
   FolderOpen,
   ImageIcon,
   Info,
@@ -47,7 +46,6 @@ import type {
 } from '../../../shared/contracts/app'
 import type { AgentApprovalMode } from '../../../shared/contracts/agent'
 import type { SkillsSnapshot } from '../../../shared/contracts/skills'
-import type { PublicationPresetSnapshot } from '../../../shared/contracts/publication-presets'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -82,7 +80,6 @@ import {
   subscribeProviderCatalogChanged
 } from '@/features/providers/provider-catalog-events'
 import { WritingSkillsSettings } from '@/features/skills/writing-skills-settings'
-import { PublicationPresetsSettings } from '@/features/manuscript/publication-presets-settings'
 import { useTheme } from '@/theme-provider'
 
 import { SettingsOverview } from './settings-overview'
@@ -92,7 +89,6 @@ type SettingsSection =
   | 'autocomplete'
   | 'general'
   | 'skills'
-  | 'publication'
   | 'shortcuts'
   | 'about'
   | ProviderRole
@@ -121,7 +117,6 @@ export const settingsSections: Array<{
   { id: 'image', label: roleLabels.image, icon: ImageIcon },
   { id: 'speech', label: roleLabels.speech, icon: Mic },
   { id: 'skills', label: 'Writing Skills', icon: WandSparkles },
-  { id: 'publication', label: 'Publication', icon: FileOutput },
   { id: 'shortcuts', label: 'Keyboard Shortcuts', icon: Keyboard },
   { id: 'about', label: 'About & Diagnostics', icon: Info }
 ]
@@ -209,37 +204,13 @@ function SettingsCommandContent({
       }
     }
   })
-  const publicationPresetsQuery = useQuery({
-    queryKey: rendererQueryKeys.settings.publicationPresets,
-    enabled: open,
-    retry: false,
-    queryFn: async (): Promise<PublicationPresetSnapshot> => {
-      try {
-        return await window.desktop.app.publicationPresets()
-      } catch (err) {
-        reportRendererOperationError(err, 'settings.publication-presets')
-        throw err
-      }
-    }
-  })
-
   const snapshot = providersQuery.data ?? null
   const appInfo = appInfoQuery.data ?? null
   const approvalMode = approvalModeQuery.data ?? 'manual'
   const skillSnapshot = skillsQuery.data ?? null
-  const publicationPresets = publicationPresetsQuery.data ?? null
-  const loading =
-    open &&
-    [appInfoQuery, providersQuery, approvalModeQuery, skillsQuery, publicationPresetsQuery].some(
-      (query) => query.isPending
-    )
-  const loadError = [
-    appInfoQuery,
-    providersQuery,
-    approvalModeQuery,
-    skillsQuery,
-    publicationPresetsQuery
-  ].some((query) => query.isError)
+  const settingsQueries = [appInfoQuery, providersQuery, approvalModeQuery, skillsQuery]
+  const loading = open && settingsQueries.some((query) => query.isPending)
+  const loadError = settingsQueries.some((query) => query.isError)
     ? 'Settings could not be loaded.'
     : null
 
@@ -317,10 +288,6 @@ function SettingsCommandContent({
 
   const updateSkillSnapshot = (next: SkillsSnapshot): void => {
     queryClient.setQueryData(rendererQueryKeys.settings.skills, next)
-  }
-
-  const updatePublicationPresets = (next: PublicationPresetSnapshot): void => {
-    queryClient.setQueryData(rendererQueryKeys.settings.publicationPresets, next)
   }
 
   function selectSection(next: SettingsSection, agentPresetId?: string): void {
@@ -463,13 +430,6 @@ function SettingsCommandContent({
                 snapshot={skillSnapshot}
                 closeAction={<SettingsCloseButton />}
                 onSnapshot={updateSkillSnapshot}
-                onError={onError}
-              />
-            ) : section === 'publication' && publicationPresets ? (
-              <PublicationPresetsSettings
-                snapshot={publicationPresets}
-                closeAction={<SettingsCloseButton />}
-                onSnapshot={updatePublicationPresets}
                 onError={onError}
               />
             ) : section === 'shortcuts' ? (

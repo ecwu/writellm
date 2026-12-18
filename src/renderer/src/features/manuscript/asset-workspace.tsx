@@ -85,7 +85,6 @@ export function AssetWorkspace(props: {
   projectName: string
   workspace: ManuscriptWorkspace | undefined
   onOpenManuscript(): void
-  onOpenPreview(): void
   onOpenReferences(): void
   onOpenWritingRules(): void
   onOpenKnowledge(): void
@@ -149,7 +148,6 @@ export function AssetWorkspace(props: {
       >
         <WorkspaceRail
           activeWorkspace='assets'
-          onOpenPreview={props.onOpenPreview}
           onOpenAssets={() => undefined}
           onOpenKnowledge={props.onOpenKnowledge}
           onOpenNotebook={props.onOpenNotebook}
@@ -567,6 +565,7 @@ function protectionLabel(item: ManuscriptAssetWorkspaceItem): string {
     if (reason === 'current_revision') return 'current manuscript'
     if (reason === 'retained_history') return `${item.historicalReferenceCount} history references`
     if (reason === 'retained_proposal') return `${item.proposalReferenceCount} proposal references`
+    if (reason === 'retained_draft') return 'Used in a draft'
     return 'candidate lineage'
   })
   return `Protected by ${labels.join(', ')}`

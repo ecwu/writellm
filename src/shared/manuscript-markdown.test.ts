@@ -331,6 +331,12 @@ $$
       wordCount: 0,
       characterCount: 0
     })
+    const withLayout = manuscriptToMarkdown(manuscript, (value) => value, {
+      includeTableOfContents: true,
+      includeReferences: true
+    })
+    expect(withLayout.markdown).toContain('# Contents\n\n- First\n- Second')
+    expect(withLayout.markdown).toContain('# References\n\n[1] Alpha\n\n[2] Beta')
     const whole = manuscriptToMarkdown(manuscript, (value) => value)
     const single = manuscriptSectionToMarkdown(manuscript, 'section-2', (value) => value)
 

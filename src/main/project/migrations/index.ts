@@ -55,6 +55,8 @@ import { migration0050 } from './0050-mineru-provider-binding'
 import { migration0051 } from './0051-agent-harness-selection'
 import { migration0052 } from './0052-agent-acp-model-selection'
 import { migration0053 } from './0053-agent-acp-progress'
+import { migration0055 } from './0055-manuscript-layout'
+import { migration0054 } from './0054-editor-v2-manuscript'
 
 export const projectMigrations = [
   migration0001,
@@ -109,5 +111,7 @@ export const projectMigrations = [
   migration0050,
   migration0051,
   migration0052,
-  migration0053
+  migration0053,
+  migration0054,
+  migration0055
 ] as const

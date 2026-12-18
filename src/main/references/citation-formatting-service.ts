@@ -15,6 +15,8 @@ import {
   type ManuscriptReferenceOccurrence
 } from '../../shared/readable-citation'
 import type { ProjectContext } from '../project/project-context'
+import { buildV2ReferenceIndex } from '../manuscript/tex-section-content'
+import type { V2Section } from '../editor-v2/types'
 import type { CitationFormatterClient } from './citation-formatter-client'
 
 const CACHE_LIMIT = 32
@@ -37,8 +39,14 @@ export class CitationFormattingService {
     context: ProjectContext,
     capture?: { manuscript: ManuscriptAssembly; referenceItems: readonly ReferenceItem[] }
   ): Promise<FormattedReferenceSnapshot> {
-    const manuscript = capture?.manuscript ?? context.manuscript.assemble()
-    const clusters = clustersFromOccurrences(collectManuscriptCitations(manuscript.sections))
+    const v2 =
+      !capture && context.manifest?.manuscriptFormat === 'v2'
+        ? context.manuscript.captureV2AgentSnapshot()
+        : undefined
+    const occurrences = v2
+      ? orderedV2Citations(v2.workspace.outlineVersion, v2.sections)
+      : collectManuscriptCitations((capture?.manuscript ?? context.manuscript.assemble()).sections)
+    const clusters = clustersFromOccurrences(occurrences)
     const referenceItems = capture?.referenceItems ?? context.references.list()
     const referenceByKey = new Map(
       referenceItems.map((reference) => [reference.citationKey, reference])
@@ -166,6 +174,16 @@ export class CitationFormattingService {
 
 interface OrderedFormatterCluster extends CitationFormatterCluster {
   readonly raw: string
+}
+
+function orderedV2Citations(outlineVersion: number, sections: V2Section[]) {
+  const order = new Map(sections.map(({ sectionId }, index) => [sectionId, index]))
+  return buildV2ReferenceIndex(outlineVersion, sections)
+    .entries.flatMap((entry) => entry.occurrences)
+    .sort(
+      (a, b) =>
+        (order.get(a.sectionId) ?? 0) - (order.get(b.sectionId) ?? 0) || a.ordinal - b.ordinal
+    )
 }
 
 function clustersFromOccurrences(

@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto'
 import type { Logger } from 'pino'
 import { blockNoteInlinePlainText } from '../../shared/blocknote-inline-text'
 import type { ReadSectionResult, ReadSectionArgs } from '../../shared/contracts/agent-tools'
-import { updateCommentAnchors } from './comment-anchor-mapping'
+import { fragmentSchema } from '../../shared/contracts/editor-v2'
+import type { V2Section } from '../editor-v2/types'
+import { splitsSurrogatePair, updateCommentAnchors } from './comment-anchor-mapping'
 import type { BlockNoteDocument } from '../../shared/contracts/manuscript'
 import {
   commentAnchorSegmentSchema,
@@ -34,6 +36,7 @@ import type {
 } from '../project/database-types'
 import type { ProjectDatabase } from '../project/project-database'
 import type { ManuscriptService } from './manuscript-service'
+import { decodeTexSectionContent, TEX_SECTION_SCHEMA_VERSION } from './tex-section-content'
 
 interface ThreadJoinedRow extends ManuscriptCommentThreadTable {
   section_title: string
@@ -72,37 +75,16 @@ export class ManuscriptCommentService {
 
   create(input: CreateCommentInput): CommentThread {
     const parsed = createCommentInputSchema.parse(input)
-    const revision = this.#manuscript.getRevision(parsed.revisionId)
-    if (revision.sectionId !== parsed.sectionId || revision.contentHash !== parsed.contentHash) {
-      throw new CommentDomainError(
-        'conflict',
-        'The selected manuscript revision is no longer current'
-      )
-    }
-    const section = this.#manuscript.getSection(parsed.sectionId)
-    if (section.currentRevisionId !== parsed.revisionId) {
-      throw new CommentDomainError(
-        'conflict',
-        'The selected manuscript revision is no longer current'
-      )
-    }
-    const segments = validateSegments(revision.content, parsed.segments)
-    const selected = selectedText(revision.content, segments)
-    if (normalizeSelection(selected) !== normalizeSelection(parsed.quote)) {
-      throw new CommentDomainError(
-        'invalid_anchor',
-        'The selected text does not match the saved revision'
-      )
-    }
     const now = this.#now().toISOString()
     const threadId = randomUUID()
     const messageId = randomUUID()
     this.#database.immediate((database) => {
+      const { segments, hash, v2 } = this.#validateTarget(database, parsed.sectionId, parsed)
       database
         .prepare(`INSERT INTO manuscript_comment_threads (
           thread_id, section_id, status, version, anchor_status, quote, anchor_json,
-          created_revision_id, current_revision_id, created_at, updated_at
-        ) VALUES (?, ?, 'open', 1, 'attached', ?, ?, ?, ?, ?, ?)`)
+          created_revision_id, current_revision_id, anchor_revision_id, created_at, updated_at
+        ) VALUES (?, ?, 'open', 1, 'attached', ?, ?, ?, ?, ?, ?, ?)`)
         .run(
           threadId,
           parsed.sectionId,
@@ -110,6 +92,7 @@ export class ManuscriptCommentService {
           JSON.stringify(segments),
           parsed.revisionId,
           parsed.revisionId,
+          v2 ? parsed.revisionId : null,
           now,
           now
         )
@@ -119,6 +102,7 @@ export class ManuscriptCommentService {
         ) VALUES (?, ?, 'author', ?, ?, ?)`)
         .run(messageId, threadId, parsed.body, now, now)
       insertEvent(database, threadId, 'created', 'author', now, parsed.revisionId)
+      if (v2) saveFragmentAnchor(database, threadId, parsed.revisionId, segments, hash)
     })
     this.#log.info(
       { event: 'manuscript.comment.created', threadId, sectionId: parsed.sectionId },
@@ -162,6 +146,7 @@ export class ManuscriptCommentService {
       >
       const ranks = new Map(
         orderThreads(
+          database,
           this.#manuscript,
           rows.map((row) => commentThreadSchema.parse(threadFromRow(row, [])))
         ).map((thread, index) => [thread.threadId, index])
@@ -314,7 +299,7 @@ export class ManuscriptCommentService {
         ) {
           throw new CommentDomainError(
             'stale_read',
-            'Read the current thread and all section blocks, then verify in a subsequent model request before resolving'
+            'Read the current thread and full section, then verify in a subsequent model request before resolving'
           )
         }
         const linked = database
@@ -432,45 +417,25 @@ export class ManuscriptCommentService {
 
   reanchor(input: ReanchorCommentInput): CommentThread {
     const parsed = reanchorCommentInputSchema.parse(input)
-    const row = this.#database.immediate((database) =>
-      requireMutableThread(database, parsed.threadId, parsed.expectedVersion)
-    )
-    const revision = this.#manuscript.getRevision(parsed.revisionId)
-    const section = this.#manuscript.getSection(row.section_id)
-    if (
-      revision.sectionId !== row.section_id ||
-      revision.contentHash !== parsed.contentHash ||
-      section.currentRevisionId !== parsed.revisionId
-    )
-      throw new CommentDomainError(
-        'conflict',
-        'The selected manuscript revision is no longer current'
-      )
-    const segments = validateSegments(revision.content, parsed.segments)
-    if (
-      normalizeSelection(selectedText(revision.content, segments)) !==
-      normalizeSelection(parsed.quote)
-    )
-      throw new CommentDomainError(
-        'invalid_anchor',
-        'The selected text does not match the saved revision'
-      )
     const now = this.#now().toISOString()
     this.#database.immediate((database) => {
       const current = requireMutableThread(database, parsed.threadId, parsed.expectedVersion)
+      const { segments, hash, v2 } = this.#validateTarget(database, current.section_id, parsed)
       const changed = database
-        .prepare(`UPDATE manuscript_comment_threads SET quote = ?, anchor_json = ?, anchor_revision_id = current_revision_id,
+        .prepare(`UPDATE manuscript_comment_threads SET quote = ?, anchor_json = ?, anchor_revision_id = ?,
           anchor_status = 'attached', current_revision_id = ?, version = version + 1, updated_at = ?
           WHERE thread_id = ? AND version = ? AND deleted_at IS NULL`)
         .run(
           parsed.quote,
           JSON.stringify(segments),
           parsed.revisionId,
+          parsed.revisionId,
           now,
           parsed.threadId,
           current.version
         )
       if (changed.changes !== 1) throw new CommentDomainError('conflict', 'Comment thread changed')
+      if (v2) saveFragmentAnchor(database, parsed.threadId, parsed.revisionId, segments, hash)
       insertEvent(
         database,
         parsed.threadId,
@@ -487,12 +452,77 @@ export class ManuscriptCommentService {
     return this.read(parsed.threadId)
   }
 
+  #validateTarget(
+    database: NativeDatabase,
+    sectionId: string,
+    target: CreateCommentInput | ReanchorCommentInput
+  ): { segments: CommentAnchorSegment[]; hash: string; v2: boolean } {
+    const revision = currentCommentRevision(database, sectionId)
+    if (
+      revision?.section_revision_id !== target.revisionId ||
+      revision.content_body_retained !== 1
+    ) {
+      throw new CommentDomainError(
+        'conflict',
+        'The selected manuscript revision is no longer current'
+      )
+    }
+
+    if ('fragmentId' in target) {
+      if (revision.content_schema_version !== TEX_SECTION_SCHEMA_VERSION) {
+        throw new CommentDomainError('invalid_anchor', 'Select a manuscript source fragment')
+      }
+      const source = decodeTexSectionContent(revision.content_json, revision.content_hash).find(
+        ({ fragmentId }) => fragmentId === target.fragmentId
+      )?.source
+      if (
+        source === undefined ||
+        target.from >= target.to ||
+        target.to > source.length ||
+        splitsSurrogatePair(source, target.from) ||
+        splitsSurrogatePair(source, target.to) ||
+        source.slice(target.from, target.to) !== target.quote
+      ) {
+        throw new CommentDomainError(
+          'invalid_anchor',
+          'The selected text does not match the saved revision'
+        )
+      }
+      return {
+        segments: [{ blockId: target.fragmentId, from: target.from, to: target.to }],
+        hash: revision.content_hash,
+        v2: true
+      }
+    }
+
+    if (
+      revision.content_schema_version === TEX_SECTION_SCHEMA_VERSION ||
+      revision.content_hash !== target.contentHash
+    ) {
+      throw new CommentDomainError(
+        'conflict',
+        'The selected manuscript revision is no longer current'
+      )
+    }
+    const { content } = this.#manuscript.getRevision(target.revisionId)
+    const segments = validateSegments(content, target.segments)
+    if (normalizeSelection(selectedText(content, segments)) !== normalizeSelection(target.quote)) {
+      throw new CommentDomainError(
+        'invalid_anchor',
+        'The selected text does not match the saved revision'
+      )
+    }
+    return { segments, hash: revision.content_hash, v2: false }
+  }
+
   delegate(input: DelegateCommentsInput): DelegateCommentsResult {
     const parsed = delegateCommentsInputSchema.parse(input)
     const threads = parsed.threadIds.map((threadId) => this.read(threadId))
     if (threads.some((thread) => thread.status !== 'open'))
       throw new CommentDomainError('conflict', 'Only open comments can be delegated')
-    const ordered = orderThreads(this.#manuscript, threads)
+    const ordered = this.#database.immediate((database) =>
+      orderThreads(database, this.#manuscript, threads)
+    )
     const now = this.#now().toISOString()
     this.#database.immediate((database) => {
       const session = database
@@ -544,9 +574,19 @@ export class ManuscriptCommentService {
       },
       'Comments delegated'
     )
+    const v2 = this.#database.immediate((database) =>
+      ordered.some(
+        (thread) =>
+          currentCommentRevision(database, thread.sectionId)?.content_schema_version ===
+          TEX_SECTION_SCHEMA_VERSION
+      )
+    )
+    const readInstruction = v2
+      ? 'all current source fragments (paginate summaries; use view source for truncated fragments)'
+      : 'all current section blocks (paginate; read canonical or all fragments for truncated blocks)'
     return {
       orderedThreadIds: ordered.map((thread) => thread.threadId),
-      prompt: `Address these manuscript comment threads in order: ${ordered.map((thread) => thread.threadId).join(', ')}. Read each thread immediately before its work. Use ordinary proposals for edits. After application, read the thread and all current section blocks (paginate; read canonical or all fragments for truncated blocks). In a subsequent model request resolve with concrete evidence and the proposal ID, or reply with what remains blocked. Do not include other threads.`
+      prompt: `Address these manuscript comment threads in order: ${ordered.map((thread) => thread.threadId).join(', ')}. Read each thread immediately before its work. Use ordinary proposals for edits. After application, read the thread and ${readInstruction}. In a subsequent model request resolve with concrete evidence and the proposal ID, or reply with what remains blocked. Do not include other threads.`
     }
   }
 
@@ -584,64 +624,114 @@ export class ManuscriptCommentService {
     result: ReadSectionResult,
     args: ReadSectionArgs
   ): void {
+    if (result.v2 !== undefined) {
+      this.#recordV2SectionRead(agentRunId, modelRequestId, result, args)
+      return
+    }
     const revision = this.#manuscript.getRevision(result.revisionId)
-    const blocks = new Map<string, { json: string }>()
+    const blocks = new Map<string, string>()
     const visit = (content: BlockNoteDocument): void => {
       for (const block of content) {
-        blocks.set(block.id, { json: JSON.stringify(block) })
+        blocks.set(block.id, JSON.stringify(block))
         visit(block.children)
       }
     }
     visit(revision.content)
+    this.#recordReadCoverage(agentRunId, modelRequestId, result.revisionId, (covered, ranges) => {
+      for (const block of result.blocks)
+        if (!block.textTruncated && blocks.has(block.blockId)) covered.add(block.blockId)
+      if (
+        args.view === 'canonical' &&
+        result.canonicalBlock != null &&
+        JSON.stringify(result.canonicalBlock) === blocks.get(args.blockId)
+      )
+        covered.add(args.blockId)
+      if (args.view === 'fragment' && result.canonicalFragment !== null) {
+        addReadRange(
+          covered,
+          ranges,
+          args.blockId,
+          args.offset,
+          result.canonicalFragment.length,
+          blocks.get(args.blockId)?.length
+        )
+      }
+      return (
+        [...blocks.keys()].every((id) => covered.has(id)) &&
+        (blocks.size > 0 || isFullEmptyRead(args))
+      )
+    })
+  }
+
+  #recordV2SectionRead(
+    agentRunId: string,
+    modelRequestId: string,
+    result: ReadSectionResult,
+    args: ReadSectionArgs
+  ): void {
+    this.#database.immediate((database) => {
+      const revision = currentCommentRevision(database, result.section.sectionId)
+      if (
+        revision?.section_revision_id !== result.revisionId ||
+        revision.content_schema_version !== TEX_SECTION_SCHEMA_VERSION ||
+        revision.content_body_retained !== 1
+      )
+        return
+      const sourceById = new Map(
+        decodeTexSectionContent(revision.content_json, revision.content_hash).map(
+          ({ fragmentId, source }) => [fragmentId, source]
+        )
+      )
+      const v2 = result.v2
+      if (v2?.view === 'diagnostics') return
+
+      this.#recordReadCoverage(agentRunId, modelRequestId, result.revisionId, (covered, ranges) => {
+        if (v2?.view === 'summary' && args.view === 'summary') {
+          for (const block of result.blocks) {
+            if (!block.textTruncated && block.text === sourceById.get(block.blockId)) {
+              covered.add(block.blockId)
+            }
+          }
+        }
+        if (v2?.view === 'source' && args.view === 'source') {
+          const source = sourceById.get(v2.fragmentId)
+          if (
+            source !== undefined &&
+            v2.fragmentId === args.fragmentId &&
+            v2.offset === args.offset &&
+            v2.source === source.slice(v2.offset, Math.min(v2.offset + 16_384, source.length))
+          ) {
+            addReadRange(covered, ranges, v2.fragmentId, v2.offset, v2.source.length, source.length)
+          }
+        }
+        return (
+          [...sourceById.keys()].every((id) => covered.has(id)) &&
+          (sourceById.size > 0 || (v2?.view === 'summary' && isFullEmptyRead(args)))
+        )
+      })
+    })
+  }
+
+  #recordReadCoverage(
+    agentRunId: string,
+    modelRequestId: string,
+    revisionId: string,
+    accumulate: (covered: Set<string>, ranges: ReadRanges) => boolean
+  ): void {
     this.#database.immediate((database) => {
       const receipts = database
         .prepare(`SELECT thread_id, covered_blocks_json, fragment_ranges_json FROM manuscript_comment_reads
         WHERE agent_run_id = ? AND section_revision_id = ?`)
-        .all(agentRunId, result.revisionId) as Array<{
+        .all(agentRunId, revisionId) as Array<{
         thread_id: string
         covered_blocks_json: string
         fragment_ranges_json: string
       }>
       for (const receipt of receipts) {
         const covered = new Set<string>(JSON.parse(receipt.covered_blocks_json))
-        const fragments = JSON.parse(receipt.fragment_ranges_json) as Record<
-          string,
-          Array<[number, number]>
-        >
-        for (const block of result.blocks)
-          if (!block.textTruncated && blocks.has(block.blockId)) covered.add(block.blockId)
-        if (
-          args.view === 'canonical' &&
-          result.canonicalBlock != null &&
-          JSON.stringify(result.canonicalBlock) === blocks.get(args.blockId)?.json
-        )
-          covered.add(args.blockId)
-        if (
-          args.view === 'fragment' &&
-          result.canonicalFragment !== null &&
-          blocks.has(args.blockId)
-        ) {
-          const ranges = [
-            ...(fragments[args.blockId] ?? []),
-            [args.offset, args.offset + result.canonicalFragment.length] as [number, number]
-          ].sort((a, b) => a[0] - b[0])
-          const merged: Array<[number, number]> = []
-          for (const range of ranges) {
-            const last = merged.at(-1)
-            if (last !== undefined && range[0] <= last[1]) last[1] = Math.max(last[1], range[1])
-            else merged.push(range)
-          }
-          fragments[args.blockId] = merged
-          if (
-            merged[0]?.[0] === 0 &&
-            merged[0][1] >= (blocks.get(args.blockId)?.json.length ?? Infinity)
-          )
-            covered.add(args.blockId)
-        }
-        const complete =
-          [...blocks.keys()].every((id) => covered.has(id)) &&
-          (blocks.size > 0 ||
-            (args.view === 'summary' && args.blockIds === undefined && args.cursor === undefined))
+        const fragments = JSON.parse(receipt.fragment_ranges_json) as ReadRanges
+        Object.setPrototypeOf(fragments, null)
+        const complete = accumulate(covered, fragments)
         database
           .prepare(
             `UPDATE manuscript_comment_reads SET covered_blocks_json = ?, fragment_ranges_json = ?, section_read_revision_id = ?, section_model_request_id = ?, read_at = ? WHERE agent_run_id = ? AND thread_id = ?`
@@ -649,7 +739,7 @@ export class ManuscriptCommentService {
           .run(
             JSON.stringify([...covered]),
             JSON.stringify(fragments),
-            complete ? result.revisionId : null,
+            complete ? revisionId : null,
             complete ? modelRequestId : null,
             this.#now().toISOString(),
             agentRunId,
@@ -721,14 +811,13 @@ export class ManuscriptCommentService {
   }
 
   #refreshSectionAnchors(sectionId?: string): void {
-    const ids = this.#database.immediate(
-      (database) =>
-        database
-          .prepare(`SELECT thread_id FROM manuscript_comment_threads
-      WHERE deleted_at IS NULL${sectionId === undefined ? '' : ' AND section_id = ?'}`)
-          .all(...(sectionId === undefined ? [] : [sectionId])) as Array<{ thread_id: string }>
-    )
-    for (const { thread_id } of ids) this.#refreshThreadAnchor(thread_id)
+    this.#database.immediate((database) => {
+      const ids = database
+        .prepare(`SELECT DISTINCT section_id FROM manuscript_comment_threads
+        WHERE deleted_at IS NULL${sectionId === undefined ? '' : ' AND section_id = ?'}`)
+        .all(...(sectionId === undefined ? [] : [sectionId])) as Array<{ section_id: string }>
+      for (const row of ids) updateCommentAnchors(database, row.section_id)
+    })
   }
 
   #refreshThreadAnchor(threadId: string): void {
@@ -794,6 +883,72 @@ function requireMutableThread(
 }
 
 type NativeDatabase = Parameters<Parameters<ProjectDatabase['immediate']>[0]>[0]
+
+type ReadRanges = Record<string, Array<[number, number]>>
+
+function isFullEmptyRead(args: ReadSectionArgs): boolean {
+  return args.view === 'summary' && args.blockIds === undefined && args.cursor === undefined
+}
+
+function addReadRange(
+  covered: Set<string>,
+  ranges: ReadRanges,
+  id: string,
+  offset: number,
+  length: number,
+  total: number | undefined
+): void {
+  if (total === undefined || offset > total) return
+  const sorted = [...(ranges[id] ?? []), [offset, offset + length] as [number, number]].sort(
+    (a, b) => a[0] - b[0]
+  )
+  const merged: Array<[number, number]> = []
+  for (const range of sorted) {
+    const last = merged.at(-1)
+    if (last !== undefined && range[0] <= last[1]) last[1] = Math.max(last[1], range[1])
+    else merged.push(range)
+  }
+  ranges[id] = merged
+  if (merged[0]?.[0] === 0 && merged[0][1] >= total) covered.add(id)
+}
+
+function currentCommentRevision(database: NativeDatabase, sectionId: string) {
+  return cachedStatement(
+    database,
+    `SELECT r.section_revision_id, r.content_json, r.content_schema_version, r.content_hash,
+            r.content_body_retained
+     FROM sections s JOIN section_revisions r ON r.section_revision_id = s.current_revision_id
+     WHERE s.section_id = ? AND s.deleted_at IS NULL`
+  ).get(sectionId) as
+    | {
+        section_revision_id: string
+        content_json: string
+        content_schema_version: number
+        content_hash: string
+        content_body_retained: number
+      }
+    | undefined
+}
+
+function storedFragments(content: string): V2Section['fragments'] {
+  return fragmentSchema.array().parse(JSON.parse(content))
+}
+
+function saveFragmentAnchor(
+  database: NativeDatabase,
+  threadId: string,
+  revisionId: string,
+  segments: CommentAnchorSegment[],
+  hash: string
+): void {
+  database
+    .prepare(`INSERT INTO manuscript_comment_anchor_history
+      (thread_id, revision_id, content_hash, anchor_json, anchor_status)
+      VALUES (?, ?, ?, ?, 'attached')
+      ON CONFLICT (thread_id, revision_id)
+      DO UPDATE SET anchor_json = excluded.anchor_json, anchor_status = excluded.anchor_status`)
+    .run(threadId, revisionId, hash, JSON.stringify(segments))
+}
 
 function bumpThread(
   database: NativeDatabase,
@@ -927,12 +1082,25 @@ function isVerifiedDeletion(
 ): boolean {
   if (proposalId === undefined) return false
   const proposal = database
-    .prepare(`SELECT p.base_revision_id, r.content_json, b.content_json AS base_content_json FROM mutation_proposals p
+    .prepare(`SELECT p.base_revision_id, r.content_json, b.content_json AS base_content_json,
+      r.content_schema_version, b.content_schema_version AS base_schema_version,
+      r.content_body_retained, b.content_body_retained AS base_body_retained,
+      r.content_hash, b.content_hash AS base_content_hash FROM mutation_proposals p
     JOIN section_revisions r ON r.section_revision_id = p.applied_revision_id
     JOIN section_revisions b ON b.section_revision_id = p.base_revision_id
     WHERE p.mutation_proposal_id = ? AND p.status = 'applied'`)
     .get(proposalId) as
-    | { base_revision_id: string; content_json: string; base_content_json: string }
+    | {
+        base_revision_id: string
+        content_json: string
+        base_content_json: string
+        content_schema_version: number
+        base_schema_version: number
+        content_body_retained: number
+        base_body_retained: number
+        content_hash: string
+        base_content_hash: string
+      }
     | undefined
   if (proposal === undefined) return false
   const history = database
@@ -942,6 +1110,35 @@ function isVerifiedDeletion(
     .get(row.thread_id, proposal.base_revision_id) as { anchor_json: string } | undefined
   if (history === undefined) return false
   const segments = commentAnchorSegmentSchema.array().parse(JSON.parse(history.anchor_json))
+  if (proposal.content_schema_version === TEX_SECTION_SCHEMA_VERSION) {
+    if (
+      proposal.base_schema_version !== TEX_SECTION_SCHEMA_VERSION ||
+      proposal.content_body_retained !== 1 ||
+      proposal.base_body_retained !== 1
+    )
+      return false
+    const before = decodeTexSectionContent(proposal.base_content_json, proposal.base_content_hash)
+    const after = decodeTexSectionContent(proposal.content_json, proposal.content_hash)
+    const touched = new Set(segments.map(({ blockId }) => blockId))
+    const surviving = new Set(after.map(({ fragmentId }) => fragmentId))
+    const expected = before
+      .filter(({ fragmentId }) => !touched.has(fragmentId) || surviving.has(fragmentId))
+      .map((fragment) => ({ ...fragment }))
+    const byId = new Map(expected.map((fragment) => [fragment.fragmentId, fragment]))
+    for (const segment of [...segments].sort((a, b) => b.from - a.from)) {
+      const fragment = byId.get(segment.blockId)
+      if (fragment !== undefined) {
+        fragment.source = fragment.source.slice(0, segment.from) + fragment.source.slice(segment.to)
+      }
+    }
+    return (
+      expected.length === after.length &&
+      expected.every(
+        ({ fragmentId, source }, index) =>
+          fragmentId === after[index]?.fragmentId && source === after[index]?.source
+      )
+    )
+  }
   const remaining = blockTextMap(JSON.parse(proposal.content_json))
   const previous = blockTextMap(JSON.parse(proposal.base_content_json))
   const expected = new Map(previous)
@@ -1021,15 +1218,20 @@ function orderThreads<
     createdAt: string
     threadId: string
   }
->(manuscript: ManuscriptService, threads: T[]): T[] {
-  const sections = manuscript.assemble().sections
-  const ranks = new Map(sections.map((entry, index) => [entry.section.sectionId, index]))
+>(database: NativeDatabase, manuscript: ManuscriptService, threads: T[]): T[] {
+  if (threads.length < 2) return threads
+  const sections = manuscript.listSections()
+  const ranks = new Map(sections.map((entry, index) => [entry.sectionId, index]))
   const blockRanks = new Map<string, Map<string, number>>()
-  for (const entry of sections)
-    blockRanks.set(
-      entry.section.sectionId,
-      new Map([...blockTextMap(entry.revision.content).keys()].map((id, index) => [id, index]))
-    )
+  for (const sectionId of new Set(threads.map((thread) => thread.sectionId))) {
+    const revision = currentCommentRevision(database, sectionId)
+    if (revision === undefined) continue
+    const ids =
+      revision.content_schema_version === TEX_SECTION_SCHEMA_VERSION
+        ? storedFragments(revision.content_json).map(({ fragmentId }) => fragmentId)
+        : [...blockTextMap(manuscript.getRevision(revision.section_revision_id).content).keys()]
+    blockRanks.set(sectionId, new Map(ids.map((id, index) => [id, index])))
+  }
   return [...threads].sort(
     (a, b) =>
       (ranks.get(a.sectionId) ?? 0) - (ranks.get(b.sectionId) ?? 0) ||

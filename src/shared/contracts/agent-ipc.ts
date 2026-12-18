@@ -1,4 +1,5 @@
 import { agentAttachmentIdsSchema } from './agent-attachments'
+import { v2PassageSchema } from './editor-v2'
 import { z } from 'zod'
 import { agentDiagnosticErrorSchema } from '../agent-diagnostic-error'
 import {
@@ -248,6 +249,7 @@ export const agentListProposalsResultSchema = z.array(mutationProposalRecordSche
 
 export const agentStartScopeSchema = z.enum(['selection', 'section', 'project'])
 export const agentStartRunInputSchema = strictObject({
+  passage: v2PassageSchema.optional(),
   projectSessionId: projectSessionIdSchema,
   agentSessionId: agentSessionIdSchema,
   prompt: z.string().trim().max(262_144).optional(),
@@ -421,6 +423,7 @@ export const agentAnswerUserQuestionResultSchema = strictObject({})
 export const agentQueueInputSchema = agentRunInputSchema
   .extend({
     content: z.string().trim().max(262_144),
+    passage: v2PassageSchema.optional(),
     attachmentIds: agentAttachmentIdsSchema.optional()
   })
   .refine(

@@ -41,7 +41,12 @@ export function registerAutocompleteIpc(options: {
       const input = schema.parse(raw)
       if (typeof input === 'object' && input !== null && 'projectSessionId' in input) {
         const id = String(input.projectSessionId)
-        options.manager.assertActiveSession(id)
+        const context = options.manager.assertActiveSession(id)
+        if (
+          channel === IPC_CHANNELS.autocompleteComplete &&
+          context?.manifest?.manuscriptFormat === 'v2'
+        )
+          throw new Error('Autocomplete requires V1')
         const owner = owners.get(id)
         if (owner !== undefined && owner !== event.sender.id)
           throw new Error('Autocomplete session belongs to another window')

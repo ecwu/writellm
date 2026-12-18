@@ -50,7 +50,6 @@ export function KnowledgeCitationCoverageWorkspace(props: {
   projectSessionId: string
   projectName: string
   onOpenManuscript(): void
-  onOpenPreview(): void
   onOpenKnowledge(): void
   onOpenNotebook?(): void
   onOpenAssets(): void
@@ -149,7 +148,6 @@ export function KnowledgeCitationCoverageWorkspace(props: {
     <SidebarProvider data-testid='checks-workspace' className='min-h-0 flex-1'>
       <WorkspaceRail
         activeWorkspace='checks'
-        onOpenPreview={props.onOpenPreview}
         onOpenChecks={() => undefined}
         onOpenKnowledge={props.onOpenKnowledge}
         onOpenNotebook={props.onOpenNotebook}

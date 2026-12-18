@@ -176,7 +176,8 @@ export async function runAgentSession(
       return modelRequestId
     },
     toolProfile,
-    interactionMode
+    interactionMode,
+    request.manuscriptFormat
   )
 
   const agent = new AgentClass({
@@ -235,7 +236,12 @@ export async function runAgentSession(
               limits: modelLimits,
               systemPrompt: currentSystemPrompt,
               advertisedTools: agentToolEnvelope(
-                agentModelVisibleToolSpecs(toolProfile, activeToolGroups, interactionMode)
+                agentModelVisibleToolSpecs(
+                  toolProfile,
+                  activeToolGroups,
+                  interactionMode,
+                  request.manuscriptFormat
+                )
               )
             })
         )
@@ -250,7 +256,12 @@ export async function runAgentSession(
             limits: modelLimits,
             systemPrompt: currentSystemPrompt,
             advertisedTools: agentToolEnvelope(
-              agentModelVisibleToolSpecs(toolProfile, activeToolGroups, interactionMode)
+              agentModelVisibleToolSpecs(
+                toolProfile,
+                activeToolGroups,
+                interactionMode,
+                request.manuscriptFormat
+              )
             )
           })
         )
@@ -312,7 +323,12 @@ export async function runAgentSession(
       modelVisibleToolsByRequestId.set(
         modelRequestId,
         new Map(
-          agentModelVisibleToolSpecs(toolProfile, activeToolGroups, interactionMode)
+          agentModelVisibleToolSpecs(
+            toolProfile,
+            activeToolGroups,
+            interactionMode,
+            request.manuscriptFormat
+          )
             .filter((tool) => advertisedToolNames.has(tool.name))
             .map((tool) => [tool.name, tool])
         )

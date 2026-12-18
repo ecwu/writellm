@@ -358,7 +358,7 @@ describe('whole-manuscript export', () => {
     const assetDirectory = join(linked.projectRoot, 'manuscript', 'assets')
     const realAssets = join(linked.parent, 'real-assets')
     await rename(assetDirectory, realAssets)
-    await symlink(realAssets, assetDirectory)
+    await symlink(realAssets, assetDirectory, process.platform === 'win32' ? 'junction' : 'dir')
     await expect(
       createManuscriptExport({
         ...linked.options,

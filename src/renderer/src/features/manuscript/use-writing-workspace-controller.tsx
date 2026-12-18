@@ -30,9 +30,9 @@ import { NotebookWorkspace } from '@/features/notebook/notebook-workspace'
 import { KnowledgeCitationCoverageWorkspace } from '@/features/checks/knowledge-citation-coverage-workspace'
 import { AssetWorkspace } from './asset-workspace'
 import { adjacentSectionAfterDelete } from './outline-tree'
-import { ManuscriptPreviewWorkspace } from './manuscript-preview'
 import type { EditorExactSelectionSnapshot, SectionEditorHandle, SaveState } from './section-editor'
 import type { WritingWorkspaceProps } from './writing-workspace'
+import { flushV2Draft } from '../editor-v2/flush'
 
 function sameExactSelection(
   before: EditorExactSelectionSnapshot,
@@ -47,6 +47,7 @@ function sameExactSelection(
 }
 
 export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
+  const v2 = props.project.manuscriptFormat === 'v2'
   const queryClient = useQueryClient()
   const workspaceKey = useMemo(
     () => ['manuscript-workspace', props.projectSessionId] as const,
@@ -73,13 +74,6 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null)
   const [briefOpen, setBriefOpen] = useState(false)
   const [briefError, setBriefError] = useState<string | null>(null)
-  const [publicationOpen, setPublicationOpen] = useState(false)
-  const publicationQuery = useQuery({
-    queryKey: ['publication-preview', props.projectSessionId],
-    queryFn: () =>
-      window.desktop.manuscript.publicationPreview({ projectSessionId: props.projectSessionId }),
-    enabled: publicationOpen
-  })
   const [activeWorkspace, setActiveWorkspaceRaw] = useState<WorkspaceKind>('manuscript')
   const workbenchActions = useRef<WorkbenchActions>({
     flush: async () => true,
@@ -87,14 +81,15 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
     setWorkspace: () => {},
     clearSelection: () => {}
   })
-  const workbench = useWorkbench(props.projectSessionId, workbenchActions, props.onError)
+  const workbench = useWorkbench(props.projectSessionId, workbenchActions, props.onError, v2)
   const setActiveWorkspace = useCallback(
     (kind: WorkspaceKind): void => {
+      if (v2 && kind === 'find') return
       if (kind === 'notebook') {
         void workbench.openNotebook()
         return
       }
-      if (kind === 'knowledge' || kind === 'preview' || kind === 'assets' || kind === 'checks') {
+      if (kind === 'knowledge' || kind === 'assets' || kind === 'checks') {
         void workbench.open({ kind })
         return
       }
@@ -111,7 +106,7 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
         workbench.requestTool(kind)
       setActiveWorkspaceRaw(kind)
     },
-    [workbench.open, workbench.openNotebook, workbench.openRecentSection, workbench.requestTool]
+    [v2, workbench.open, workbench.openNotebook, workbench.openRecentSection, workbench.requestTool]
   )
   const references = useManuscriptReferences({
     projectSessionId: props.projectSessionId,
@@ -139,14 +134,7 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
         projectSessionId: props.projectSessionId,
         sectionId: activeSectionId as string
       }),
-    enabled: activeSectionId !== null
-  })
-
-  const previewQuery = useQuery({
-    queryKey: ['manuscript-preview', props.projectSessionId],
-    queryFn: () => window.desktop.manuscript.preview({ projectSessionId: props.projectSessionId }),
-    enabled: activeWorkspace === 'preview',
-    staleTime: 0
+    enabled: !v2 && activeSectionId !== null
   })
 
   const mutation = useMutation({
@@ -229,6 +217,24 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
   const initialTabActivated = useRef(false)
   useEffect(() => {
     if (!workspace || !workbench.ready) return
+    if (v2) {
+      if (workspace.sections.length === 0 && activeSectionIdRef.current === null) return
+      if (workspace.sections.some((item) => item.section.sectionId === activeSectionIdRef.current))
+        return
+      void workbench.enqueue(async () => {
+        const latest = queryClient.getQueryData<ManuscriptWorkspace>(workspaceKey)
+        if (latest?.sections.some((item) => item.section.sectionId === activeSectionIdRef.current))
+          return
+        if (!(await workbenchActions.current.flush())) return
+        const first = latest?.sections[0]?.section.sectionId
+        if (first) await activateEditorSection(first)
+        else if (activeSectionIdRef.current !== null) {
+          activeSectionIdRef.current = null
+          setActiveSectionId(null)
+        }
+      })
+      return
+    }
     workbench.reconcileSections(new Set(workspace.sections.map((item) => item.section.sectionId)))
     if (!initialTabActivated.current) {
       initialTabActivated.current = true
@@ -248,6 +254,11 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
     }
   }, [
     workspace,
+    v2,
+    queryClient,
+    workspaceKey,
+    activateEditorSection,
+    workbench.enqueue,
     workbench.ready,
     workbench.tabs,
     workbench.activeId,
@@ -276,6 +287,10 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
 
   const flushCurrent = useCallback(async (): Promise<boolean> => {
     try {
+      if (v2) {
+        await flushV2Draft()
+        return true
+      }
       await editorRef.current?.flush()
       return await saveMetadata()
     } catch (err) {
@@ -284,7 +299,7 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
       props.onError('Save the current section before leaving it. Your local edits are preserved.')
       return false
     }
-  }, [props, saveMetadata])
+  }, [props, saveMetadata, v2])
 
   workbenchActions.current = {
     flush: flushCurrent,
@@ -336,6 +351,7 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
     editorRef,
     enqueue: workbench.enqueue,
     flushCurrent,
+    flushBeforeReselect: v2,
     activateSection,
     showSectionTab: workbench.didActivateSection,
     setOutlineEditOpen,
@@ -375,12 +391,16 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
 
   useWorkspaceFinalFlush({
     projectSessionId: props.projectSessionId,
+    v2,
     workspaceKey,
     editorRef,
     activeSectionIdRef,
     saveLayout: workbench.save,
     saveMetadata,
-    onFailure: () => setEditorSaveState('failed')
+    onFailure: () => {
+      if (v2) props.onError('The manuscript draft could not be saved. Try again.')
+      else setEditorSaveState('failed')
+    }
   })
 
   useEffect(() => {
@@ -395,6 +415,10 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
       void queryClient.invalidateQueries({
         queryKey: ['manuscript-references', input.projectSessionId]
       })
+      if (v2) {
+        window.dispatchEvent(new Event('writellm-v2-refresh'))
+        return
+      }
       let sectionId = activeSectionIdRef.current
       if (
         selectFallback &&
@@ -442,12 +466,13 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
       'The applied Agent section change could not be reloaded.',
       'Agent section change notifications are unavailable.'
     )
-    watch(
-      (listener) => window.desktop.manuscript.subscribeReplacementChanges(input, listener),
-      'replacement',
-      'The replacement was committed, but the editor could not refresh it.',
-      'Replacement change notifications are unavailable.'
-    )
+    if (!v2)
+      watch(
+        (listener) => window.desktop.manuscript.subscribeReplacementChanges(input, listener),
+        'replacement',
+        'The replacement was committed, but the editor could not refresh it.',
+        'Replacement change notifications are unavailable.'
+      )
     return () => {
       disposed = true
       for (const release of releases) release()
@@ -458,15 +483,17 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
     props.projectSessionId,
     queryClient,
     releaseMutationBarrier,
-    workspaceKey
+    workspaceKey,
+    v2
   ])
 
   const orderedIds = workspace?.sections.map((item) => item.section.sectionId) ?? []
   const activeIndex = activeSectionId === null ? -1 : orderedIds.indexOf(activeSectionId)
   const openFind = useCallback((): void => {
+    if (v2) return
     setEditorAutoFocus(false)
     setActiveWorkspace('find')
-  }, [setActiveWorkspace, setEditorAutoFocus])
+  }, [setActiveWorkspace, setEditorAutoFocus, v2])
   const closeFind = useCallback((): void => {
     workbench.requestTool('find', false)
     clearSearchTarget()
@@ -683,48 +710,6 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
       return true
     })
 
-  const openPreviewWorkspace = async (): Promise<void> => {
-    if (!(await flushCurrent())) return
-    setActiveWorkspace('preview')
-    try {
-      await queryClient.invalidateQueries({
-        queryKey: ['manuscript-preview', props.projectSessionId]
-      })
-    } catch (err) {
-      reportRendererOperationError(err, 'use-writing-workspace-controller')
-      props.onError('The manuscript preview could not be refreshed.')
-    }
-  }
-
-  const runActiveEditorAction = async (
-    action: () => Promise<void>,
-    failureMessage: string
-  ): Promise<void> => {
-    if (!(await flushCurrent())) return
-    try {
-      await action()
-    } catch (err) {
-      reportRendererOperationError(err, 'use-writing-workspace-controller')
-      props.onError(failureMessage)
-    }
-  }
-
-  const exportNativeJsonForActiveSection = (): Promise<void> =>
-    runActiveEditorAction(async () => {
-      await editorRef.current?.exportNativeJson()
-    }, 'The native section document could not be exported.')
-
-  const exportMarkdownForActiveSection = (): Promise<void> =>
-    runActiveEditorAction(async () => {
-      await editorRef.current?.exportMarkdown()
-    }, 'The Markdown section export could not be created.')
-
-  const openPublicationPreflight = async (): Promise<void> => {
-    if (!(await flushCurrent())) return
-    setPublicationOpen(true)
-    await publicationQuery.refetch()
-  }
-
   const openOutlineEditor = async (): Promise<void> => {
     if (await flushCurrent()) setOutlineEditOpen(true)
   }
@@ -762,20 +747,24 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
   if (activeWorkspace === 'knowledge') {
     alternateWorkspace = (
       <KnowledgeManager
+        v2={v2}
         key={props.projectSessionId}
         projectSessionId={props.projectSessionId}
         onOpenManuscript={closeFind}
-        onInsertCitation={async (citationKey) => {
-          setPendingCitationInsert(null)
-          const result = await workbench.openRecentSection()
-          if (result?.status === 'activated') {
-            setPendingCitationInsert({ citationKey, sectionId: result.sectionId })
-          } else if (result?.status === 'missing') {
-            props.onError('Choose a section from Outline before inserting a reference.')
-          }
-        }}
+        onInsertCitation={
+          v2
+            ? undefined
+            : async (citationKey) => {
+                setPendingCitationInsert(null)
+                const result = await workbench.openRecentSection()
+                if (result?.status === 'activated') {
+                  setPendingCitationInsert({ citationKey, sectionId: result.sectionId })
+                } else if (result?.status === 'missing') {
+                  props.onError('Choose a section from Outline before inserting a reference.')
+                }
+              }
+        }
         onOpenNotebook={() => setActiveWorkspace('notebook')}
-        onOpenPreview={() => setActiveWorkspace('preview')}
         onOpenAssets={() => setActiveWorkspace('assets')}
         onOpenChecks={() => setActiveWorkspace('checks')}
         onOpenReferences={() => setActiveWorkspace('references')}
@@ -800,7 +789,6 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
         projectSessionId={props.projectSessionId}
         projectName={props.projectName}
         onOpenManuscript={closeFind}
-        onOpenPreview={() => setActiveWorkspace('preview')}
         onOpenKnowledge={() => setActiveWorkspace('knowledge')}
         onOpenChecks={() => setActiveWorkspace('checks')}
         onOpenAssets={() => setActiveWorkspace('assets')}
@@ -821,7 +809,6 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
         workspace={workspace}
         onOpenKnowledge={() => setActiveWorkspace('knowledge')}
         onOpenNotebook={() => setActiveWorkspace('notebook')}
-        onOpenPreview={() => setActiveWorkspace('preview')}
         onOpenChecks={() => setActiveWorkspace('checks')}
         onOpenManuscript={() => setActiveWorkspace('manuscript')}
         onOpenReferences={() => setActiveWorkspace('references')}
@@ -832,7 +819,7 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
         onNavigate={(sectionId, blockId) => {
           void selectSection(sectionId).then((selected) => {
             if (!selected) return
-            requestAnimationFrame(() => editorRef.current?.revealBlock(blockId))
+            if (!v2) requestAnimationFrame(() => editorRef.current?.revealBlock(blockId))
           })
         }}
       />
@@ -845,7 +832,6 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
         projectSessionId={props.projectSessionId}
         projectName={props.projectName}
         onOpenManuscript={() => setActiveWorkspace('manuscript')}
-        onOpenPreview={() => setActiveWorkspace('preview')}
         onOpenKnowledge={() => setActiveWorkspace('knowledge')}
         onOpenNotebook={() => setActiveWorkspace('notebook')}
         onOpenAssets={() => setActiveWorkspace('assets')}
@@ -854,28 +840,6 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
         onOpenFind={openFind}
         onOpenSettings={props.onOpenSettings}
         onError={props.onError}
-      />
-    )
-  }
-
-  if (activeWorkspace === 'preview') {
-    alternateWorkspace = (
-      <ManuscriptPreviewWorkspace
-        projectSessionId={props.projectSessionId}
-        projectName={props.projectName}
-        assembly={previewQuery.data}
-        loading={previewQuery.isPending || previewQuery.isFetching}
-        error={previewQuery.isError}
-        onRetry={() => void previewQuery.refetch()}
-        onOpenManuscript={closeFind}
-        onOpenKnowledge={() => setActiveWorkspace('knowledge')}
-        onOpenNotebook={() => setActiveWorkspace('notebook')}
-        onOpenChecks={() => setActiveWorkspace('checks')}
-        onOpenAssets={() => setActiveWorkspace('assets')}
-        onOpenReferences={() => setActiveWorkspace('references')}
-        onOpenWritingRules={() => setActiveWorkspace('writing_rules')}
-        onOpenFind={openFind}
-        onOpenSettings={props.onOpenSettings}
       />
     )
   }
@@ -913,9 +877,6 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
     setBriefOpen,
     briefError,
     setBriefError,
-    publicationOpen,
-    setPublicationOpen,
-    publicationQuery,
     activeWorkspace,
     setActiveWorkspace,
     editorSaveState,
@@ -952,10 +913,6 @@ export function useWritingWorkspaceController(props: WritingWorkspaceProps) {
     moveOutlineSection,
     createOutlineSection,
     deleteOutlineSection,
-    openPreviewWorkspace,
-    exportNativeJsonForActiveSection,
-    exportMarkdownForActiveSection,
-    openPublicationPreflight,
     openOutlineEditor,
     openChecksFromManuscript
   }

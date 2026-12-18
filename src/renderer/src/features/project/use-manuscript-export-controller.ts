@@ -3,6 +3,7 @@ import type {
   ManuscriptExportKind,
   ManuscriptExportResult
 } from '../../../../shared/contracts/manuscript-export'
+import type { ManuscriptLayout } from '../../../../shared/contracts/manuscript-layout'
 import { reportRendererOperationError } from '../../diagnostics'
 import { notifyActionError } from '@/lib/notifications'
 import {
@@ -23,7 +24,7 @@ export interface ManuscriptExportController {
   exportResult: Extract<ManuscriptExportResult, { created: true }> | undefined
   exportCancelling: boolean
   exportActive: boolean
-  exportManuscript: (kind: ManuscriptExportKind) => Promise<void>
+  exportManuscript: (kind: ManuscriptExportKind, layout?: ManuscriptLayout) => Promise<void>
   cancelManuscriptExport: () => Promise<void>
   setExportResult: (result: Extract<ManuscriptExportResult, { created: true }> | undefined) => void
 }
@@ -69,8 +70,8 @@ export function useManuscriptExportController({
   }, [projectSessionId, releaseAction])
 
   const exportManuscript = useCallback(
-    async (kind: ManuscriptExportKind): Promise<void> => {
-      if (projectSessionId === undefined) return
+    async (kind: ManuscriptExportKind, layout?: ManuscriptLayout): Promise<void> => {
+      if (projectSessionId === undefined || activeOperationRef.current !== null) return
       const operation = begin()
       const token = Symbol('manuscript-export')
       activeOperationRef.current = operation
@@ -83,7 +84,11 @@ export function useManuscriptExportController({
       setExportResultSessionId(undefined)
       onActionChange({ action: 'export', token })
       try {
-        const result = await window.desktop.projects.exportManuscript({ projectSessionId, kind })
+        const result = await window.desktop.projects.exportManuscript({
+          projectSessionId,
+          kind,
+          ...(layout === undefined ? {} : { layout })
+        })
         if (isCurrent(operation) && result.created) {
           setExportResult(result)
           setExportResultSessionId(projectSessionId)
