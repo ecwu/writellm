@@ -705,7 +705,7 @@ function App(): React.JSX.Element {
       />
       {projectSessionId ? (
         <ProjectVersionHistory
-          key={projectSessionId}
+          key={`version-history:${projectSessionId}`}
           projectSessionId={projectSessionId}
           view={currentVersionHistoryView}
           onViewChange={handleVersionHistoryViewChange}
@@ -986,7 +986,7 @@ function App(): React.JSX.Element {
       </Dialog>
       {projectSessionId && projectSessionId === conversionSessionId && !v2 ? (
         <ConversionDialog
-          key={projectSessionId}
+          key={`conversion:${projectSessionId}`}
           projectSessionId={projectSessionId}
           busy={activeAction === 'convert'}
           onBusyChange={(busy) => setActiveAction(busy ? 'convert' : null)}
@@ -1009,7 +1009,7 @@ function App(): React.JSX.Element {
       />
       {projectSessionId ? (
         <UnifiedExportDialog
-          key={projectSessionId}
+          key={`export:${projectSessionId}`}
           projectSessionId={projectSessionId}
           format={v2 ? 'v2' : 'v1'}
           exportManuscript={exportManuscript}
